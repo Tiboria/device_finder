@@ -1,0 +1,111 @@
+<Window x:Class="DeviceFinder.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Device Finder — détection des équipements RJ45"
+        Height="720" Width="1180" MinHeight="520" MinWidth="860"
+        WindowStartupLocation="CenterScreen"
+        Loaded="Window_Loaded" Closing="Window_Closing">
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Carte réseau à surveiller -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="Carte Ethernet à surveiller :" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <Button x:Name="RefreshAdaptersButton" DockPanel.Dock="Right" Content="Rafraîchir"
+                    Padding="14,3" Margin="8,0,0,0" Click="RefreshAdaptersButton_Click"/>
+            <ComboBox x:Name="AdapterCombo" MinWidth="380"
+                      SelectionChanged="AdapterCombo_SelectionChanged"/>
+        </DockPanel>
+
+        <!-- Bandeau Npcap -->
+        <Border x:Name="NpcapStatusBorder" Grid.Row="1" Margin="0,0,0,8"
+                Background="#FFF8E1" BorderBrush="#E6A817" BorderThickness="1"
+                CornerRadius="4" Padding="8,5" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="InstallNpcapButton" DockPanel.Dock="Right" Content="Installer Npcap…"
+                        Padding="12,3" Margin="8,0,0,0" Click="InstallNpcapButton_Click"/>
+                <TextBlock x:Name="NpcapStatusText" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Text="Capture ARP indisponible — Npcap n'est pas installé. La détection fonctionne toujours (broadcasts, scan APIPA à venir), mais les équipements en IP fixe silencieux ne seront pas détectés."/>
+            </DockPanel>
+        </Border>
+
+        <!-- Liste des devices -->
+        <ListView x:Name="DeviceListView" Grid.Row="2"
+                  SelectionMode="Single"
+                  MouseDoubleClick="DeviceListView_MouseDoubleClick"
+                  KeyDown="DeviceListView_KeyDown"
+                  SelectionChanged="DeviceListView_SelectionChanged"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListView.View>
+                <GridView>
+                    <GridViewColumn Header="Adresse MAC" Width="160">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Mac}" FontWeight="Bold"/>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                    <GridViewColumn Header="Constructeur" Width="230">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                    <GridViewColumn Header="IP détectée" Width="130">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding IpDisplay}"/>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                    <GridViewColumn Header="Mode" Width="90">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding ModeDisplay}"/>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                    <GridViewColumn Header="État" Width="110">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"/>
+                                    <TextBlock Text="{Binding StatusText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                    <GridViewColumn Header="Dernière vue" Width="100">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding LastSeenText}"/>
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                </GridView>
+            </ListView.View>
+        </ListView>
+
+        <!-- Actions sur le device sélectionné -->
+        <WrapPanel Grid.Row="3" Margin="0,8,0,0">
+            <Button x:Name="OpenWebButton" Content="Ouvrir la page web (Entrée)" Padding="12,5"
+                    Margin="0,0,8,0" Click="OpenWebButton_Click" IsEnabled="False"/>
+            <Button x:Name="CopyMacButton" Content="Copier la MAC" Padding="12,5"
+                    Margin="0,0,8,0" Click="CopyMacButton_Click" IsEnabled="False"/>
+            <Button x:Name="CopyIpButton" Content="Copier l'IP" Padding="12,5"
+                    Margin="0,0,8,0" Click="CopyIpButton_Click" IsEnabled="False"/>
+        </WrapPanel>
+
+        <!-- Barre de statut -->
+        <TextBlock x:Name="StatusBar" Grid.Row="4" Margin="0,10,0,0"
+                   Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>
+    </Grid>
+</Window>
