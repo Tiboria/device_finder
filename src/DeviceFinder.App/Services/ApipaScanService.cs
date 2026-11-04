@@ -2,17 +2,20 @@ namespace DeviceFinder.App.Services;
 
 /// <summary>
 /// Balayage ARP périodique du range APIPA 169.254.0.0/16 via SendARP,
-/// parallélisé. Interrompu proprement au changement de carte et à la fermeture.
+/// parallélisé, **lié à la carte sélectionnée** (l'IP source passée à SendARP
+/// force la sortie sur cette carte : aucune résolution via WiFi/VPN).
+/// Interrompu proprement au changement de carte et à la fermeture.
 /// Un équipement APIPA qui ne répond pas au ping reste détectable par ARP.
 /// </summary>
 public sealed class ApipaScanService : IDisposable
 {
-    private const int Parallelism = 64;
+    private const int Parallelism = 128;
     private const int PauseBetweenSweepsSeconds = 45;
 
     private CancellationTokenSource? _cts;
     private Task? _sweepTask;
     private int _progressPercent = -1;
+    private TimeSpan _elapsed;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP sondée).</summary>
     public event Action<string, string>? DeviceObservation;
@@ -22,13 +25,16 @@ public sealed class ApipaScanService : IDisposable
     /// <summary>Progression du balayage en cours (0–100), -1 si inactif.</summary>
     public int ProgressPercent => _progressPercent;
 
+    /// <summary>Temps écoulé du balayage en cours (mesure de la durée réelle d'un scan complet).</summary>
+    public TimeSpan Elapsed => _elapsed;
+
     public void Start(AdapterInfo adapter)
     {
         Stop();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
         IsRunning = true;
-        _sweepTask = Task.Run(() => SweepLoopAsync(token));
+        _sweepTask = Task.Run(() => SweepLoopAsync(adapter, token));
     }
 
     public void Stop()
@@ -55,11 +61,11 @@ public sealed class ApipaScanService : IDisposable
 
     public void Dispose() => Stop();
 
-    private async Task SweepLoopAsync(CancellationToken token)
+    private async Task SweepLoopAsync(AdapterInfo adapter, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
-            SweepOnce(token);
+            SweepOnce(adapter, token);
             if (token.IsCancellationRequested)
             {
                 break;
@@ -75,11 +81,15 @@ public sealed class ApipaScanService : IDisposable
         }
     }
 
-    private void SweepOnce(CancellationToken token)
+    private void SweepOnce(AdapterInfo adapter, CancellationToken token)
     {
         long done = 0;
         const long total = 256L * 254;
+        var started = DateTime.UtcNow;
         _progressPercent = 0;
+        _elapsed = TimeSpan.Zero;
+        // Source = IP de la carte sélectionnée : SendARP sort uniquement sur cette carte.
+        var sourceIp = adapter.PrimaryIpv4;
         try
         {
             Parallel.For(0, 256,
@@ -93,7 +103,7 @@ public sealed class ApipaScanService : IDisposable
                             return;
                         }
                         var ip = new System.Net.IPAddress(new byte[] { 169, 254, (byte)secondOctet, (byte)host });
-                        var mac = SendArpResolver.TryResolve(ip);
+                        var mac = SendArpResolver.TryResolve(ip, sourceIp);
                         if (mac is not null)
                         {
                             DeviceObservation?.Invoke(SendArpResolver.FormatMac(mac), ip.ToString());
@@ -102,9 +112,11 @@ public sealed class ApipaScanService : IDisposable
                         if ((count & 0x1FF) == 0)
                         {
                             _progressPercent = (int)(count * 100 / total);
+                            _elapsed = DateTime.UtcNow - started;
                         }
                     }
                 });
+            _elapsed = DateTime.UtcNow - started;
         }
         catch (OperationCanceledException)
         {

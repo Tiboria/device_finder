@@ -156,13 +156,47 @@ public sealed class AliasIpService
 
         if (verify)
         {
-            Thread.Sleep(500);
-            if (!IsAddressOnAdapter(adapter.Id, aliasIp))
+            // Vérification DAD (Duplicate Address Detection) : Windows peut accepter la
+            // commande netsh puis invalider l'adresse (doublon détecté sur le lien).
+            // On attend que l'état se stabilise : Duplicate => retrait et candidat suivant.
+            const int maxWaitMs = 4000;
+            bool duplicate = false;
+            bool present = false;
+            for (int waited = 0; waited < maxWaitMs; waited += 250)
             {
-                // Windows a détecté un conflit (DAD) : l'adresse n'est pas active.
+                Thread.Sleep(250);
+                switch (GetAddressState(adapter.Id, aliasIp))
+                {
+                    case AddressState.Active:
+                        present = true;
+                        break;
+                    case AddressState.Duplicate:
+                        duplicate = true;
+                        break;
+                    case AddressState.Tentative:
+                    case AddressState.Absent:
+                        present = false;
+                        break;
+                }
+                if (present || duplicate)
+                {
+                    break;
+                }
+            }
+            // Toujours Tentative après le délai maximal (lien muet, DAD sans conclusion) :
+            // on garde l'adresse — seul un doublon explicite ou une absence est bloquant.
+            if (!present && !duplicate && GetAddressState(adapter.Id, aliasIp) == AddressState.Tentative)
+            {
+                present = true;
+            }
+            if (duplicate || !present)
+            {
+                // L'adresse est refusée, en doublon ou introuvable sur la carte :
+                // nettoyage et essai avec le candidat suivant.
                 RunNetsh($"interface ipv4 delete address name=\"{adapter.Name}\" address={aliasIp} store=active");
-                StatusMessage?.Invoke(
-                    $"Windows a refusé {aliasIp} (adresse en double détectée) — alias retiré, essai suivant.");
+                StatusMessage?.Invoke(duplicate
+                    ? $"Windows a signalé {aliasIp} en doublon (DAD) — alias retiré, essai suivant."
+                    : $"{aliasIp} n'a pas pu être activée par Windows (conflit détecté ?) — alias retiré, essai suivant.");
                 return false;
             }
             LocalHostFilter.Refresh();
@@ -235,6 +269,54 @@ public sealed class AliasIpService
         lock (_gate)
         {
             return _settings.Aliases.ToList();
+        }
+    }
+
+    private enum AddressState
+    {
+        Absent,
+        Tentative,
+        Active,
+        Duplicate,
+    }
+
+    /// <summary>
+    /// État DAD d'une adresse sur une carte : Absent (non configurée),
+    /// Tentative (DAD en cours), Active (DAD réussi), Duplicate (conflit détecté par Windows).
+    /// </summary>
+    private static AddressState GetAddressState(string adapterId, string ip)
+    {
+        try
+        {
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => n.Id == adapterId);
+            if (nic is null)
+            {
+                return AddressState.Absent;
+            }
+            var address = nic.GetIPProperties().UnicastAddresses
+                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                          && a.Address.ToString() == ip);
+            if (address is null)
+            {
+                return AddressState.Absent;
+            }
+            var state = address.DuplicateAddressDetectionState;
+            if (state == System.Net.NetworkInformation.DuplicateAddressDetectionState.Duplicate
+                || state == System.Net.NetworkInformation.DuplicateAddressDetectionState.Invalid)
+            {
+                return AddressState.Duplicate;
+            }
+            if (state == System.Net.NetworkInformation.DuplicateAddressDetectionState.Tentative)
+            {
+                return AddressState.Tentative;
+            }
+            return AddressState.Active;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Alias: vérification de {ip} sur {adapterId} échouée : {ex.Message}");
+            return AddressState.Absent;
         }
     }
 

@@ -49,24 +49,48 @@ jamais un prérequis.
   embarquée, IP, mode déduit, pastille joignable, dernière vue), copie MAC/IP,
   ouverture de la page web dans le navigateur externe avec ajout automatique
   d'IP alias et avertissement en cas de conflit de sous-réseau.
-- **Étape 2 — réalisée, en test** :
+- **Étape 2 — validée**, durcie après le test réel du 04/11/2026 :
   - exclusion de la machine locale de la liste (toutes ses MAC et IPv4, toutes
     cartes confondues, rafraîchies périodiquement) ;
   - nettoyage des alias à la fermeture + détection au démarrage des résidus
     d'une session précédente (bandeau rouge « Supprimer ces alias ») ;
   - robustesse de l'alias : SendARP avant pose (IP locales exclues),
     double-clic idempotent (réutilisation de l'alias déjà posé dans le /24),
-    vérification post-pose — si Windows refuse l'adresse (conflit), retrait et
-    candidat suivant ;
+    vérification DAD post-pose (poll jusqu'à 4 s) — si Windows refuse l'adresse
+    ou la signale en doublon, retrait et candidat suivant ;
   - mode « IP manuelle » : saisie d'une IP ou d'une petite plage
     (`10.0.0.50`, `192.168.1.50-60`, `172.16.0.10-172.16.0.20`), pose d'alias,
     sonde ping/SendARP, résultats avec MAC/constructeur, ouverture de la page
     web en double-clic — pleinement utilisable sans Npcap ;
-  - scan APIPA périodique du 169.254.0.0/16 via SendARP (parallélisé,
-    interrompu proprement, progression affichée en bas à droite) ;
+  - scan APIPA périodique du 169.254.0.0/16 via SendARP (parallélisé à 128,
+    lié à la carte sélectionnée, durée du balayage affichée) ;
   - installeur Npcap embarqué dans l'exe (extraction + assistant GUI) ;
   - bouton « Restaurer la config réseau ».
-- Étape 3 : navigateur intégré WebView2 + ports/protocole par device + détail/historique.
+- **Correctifs issus du test réel du 04/11/2026** (PC hôte en WiFi sur le même
+  LAN que le device + câble direct) :
+  - parsing ARP strict : dans « who-has X tell Y » seul le couple (MAC émetteur,
+    IP Y) est enregistré, jamais l'IP cible X ; dans les réponses « is-at »,
+    (MAC du répondant, IP du répondant) — l'IP cherchée ne peut plus se
+    retrouver attribuée à une mauvaise MAC ;
+  - ciblage strict : l'écoute des broadcasts n'accepte que les datagrammes
+    arrivés sur la carte sélectionnée (IP_PKTINFO) et la résolution MAC via
+    SendARP part de l'IP de cette carte (plus de dérive via la WiFi/proxy-ARP) ;
+    la capture ARP s'attache au handle Npcap exact de la carte ;
+  - sélecteur de cartes : les cartes virtuelles (VMware, VirtualBox, Hyper-V,
+    TAP/VPN, loopback, Npcap) sont filtrées, seules les cartes physiques sont
+    proposées (marquées « virtuelle » en secours si aucune carte physique) ;
+  - fusion par MAC : une seule entrée par MAC, l'IP confirmée la plus récente
+    remplace l'ancienne (qui part dans l'historique).
+- **Étape 3 — réalisée, en test** :
+  - navigateur intégré WebView2 (onglet « Navigateur » : retour/avant/actualiser,
+    barre d'adresse) ; bascule en un clic vers le navigateur externe, case
+    « Toujours utiliser le navigateur externe » persistée ; si le runtime
+    WebView2 manque, bascule automatique vers le navigateur externe avec un
+    message explicite — aucun téléchargement tenté ;
+  - protocole (http/https) et port par device (liste libre : 80, 443, 8000,
+    8080, 8081, 8443), persistés par MAC, aperçu de l'URL dans le panneau ;
+  - panneau de détail : MAC, constructeur, IP actuelle, mode, état, première/
+    dernière vue, IP alias posée pour ce device, historique des IP vues.
 - Étape 4 : mini-serveur DHCP optionnel.
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 

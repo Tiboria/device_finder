@@ -10,15 +10,25 @@ namespace DeviceFinder.App.Services;
 /// - WS-Discovery / ONVIF (UDP 239.255.255.250:3702)
 /// - mDNS (UDP 224.0.0.251:5353)
 /// - NBNS (UDP broadcast, port 137)
-/// Chaque paquet reçu donne l'IP source ; la MAC est résolue via SendARP.
+/// Chaque paquet reçu donne l'IP source ; la MAC est résolue via SendARP
+/// **depuis l'IP de la carte sélectionnée** (la résolution ne peut alors pas
+/// dériver vers la passerelle d'une autre carte, ex. WiFi en proxy-ARP).
+/// De plus, le datagramme n'est accepté que s'il est arrivé physiquement sur
+/// la carte sélectionnée (IP_PKTINFO) : Windows livre les broadcasts aux
+/// sockets liés à un port même s'ils arrivent sur une autre carte.
 /// </summary>
 public sealed class BroadcastListenerService : IDisposable
 {
     private static readonly IPAddress SsdpGroup = IPAddress.Parse("239.255.255.250");
     private static readonly IPAddress MdnsGroup = IPAddress.Parse("224.0.0.251");
 
+    /// <summary>IP_PKTINFO (option Windows) : fournit l'index de la carte d'arrivée du datagramme.</summary>
+    private const SocketOptionName IpPktInfo = (SocketOptionName)19;
+
     private readonly List<Socket> _sockets = new();
     private CancellationTokenSource? _cts;
+    private uint _interfaceIndex;
+    private IPAddress? _sourceIp;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP source).</summary>
     public event Action<string, string>? DeviceObservation;
@@ -35,6 +45,8 @@ public sealed class BroadcastListenerService : IDisposable
             return;
         }
         var localIp = adapter.PrimaryIpv4;
+        _interfaceIndex = adapter.InterfaceIndex;
+        _sourceIp = localIp;
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
@@ -58,6 +70,8 @@ public sealed class BroadcastListenerService : IDisposable
                     socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
                         new MulticastOption(group, localIp));
                 }
+                // Nécessaire pour connaître l'index de la carte d'arrivée de chaque datagramme.
+                socket.SetSocketOption(SocketOptionLevel.IP, IpPktInfo, true);
                 lock (_sockets)
                 {
                     _sockets.Add(socket);
@@ -103,9 +117,15 @@ public sealed class BroadcastListenerService : IDisposable
                 try
                 {
                     EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-                    var result = await socket.ReceiveFromAsync(
+                    var result = await socket.ReceiveMessageFromAsync(
                         new ArraySegment<byte>(buffer), SocketFlags.None, remote);
                     if (result.ReceivedBytes == 0)
+                    {
+                        continue;
+                    }
+                    // Ciblage strict : ne garder que les datagrammes arrivés sur la carte sélectionnée.
+                    if (_interfaceIndex != 0 && result.PacketInformation.Interface != 0
+                        && result.PacketInformation.Interface != _interfaceIndex)
                     {
                         continue;
                     }
@@ -142,7 +162,10 @@ public sealed class BroadcastListenerService : IDisposable
     {
         try
         {
-            var mac = SendArpResolver.TryResolve(sourceIp);
+            // SendARP **depuis l'IP de la carte sélectionnée** : la requête part sur cette
+            // carte uniquement, la réponse ne peut pas venir d'une autre carte (proxy-ARP
+            // du routeur WiFi) — l'IP source ne peut pas se voir attribuer une mauvaise MAC.
+            var mac = SendArpResolver.TryResolve(sourceIp, _sourceIp);
             if (mac is not null)
             {
                 DeviceObservation?.Invoke(SendArpResolver.FormatMac(mac), sourceIp.ToString());

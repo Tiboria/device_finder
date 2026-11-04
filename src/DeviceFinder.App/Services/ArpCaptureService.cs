@@ -29,8 +29,15 @@ public sealed class ArpCaptureService : IDisposable
             // Le nom de device Npcap est du type \Device\NPF_{GUID}, où {GUID} est l'Id de la carte.
             foreach (var candidate in CaptureDeviceList.Instance)
             {
-                if (candidate.Name is not null
-                    && candidate.Name.Contains(adapter.Id, StringComparison.OrdinalIgnoreCase))
+                if (candidate.Name is null)
+                {
+                    continue;
+                }
+                // Le nom Npcap doit correspondre exactement à la carte sélectionnée :
+                // jamais de capture sur une autre carte (WiFi, virtuelle…).
+                var exactName = "\\Device\\NPF_" + adapter.Id;
+                if (string.Equals(candidate.Name, exactName, StringComparison.OrdinalIgnoreCase)
+                    || candidate.Name.Contains(adapter.Id, StringComparison.OrdinalIgnoreCase))
                 {
                     _device = candidate;
                     break;
@@ -119,6 +126,14 @@ public sealed class ArpCaptureService : IDisposable
             {
                 return;
             }
+            // Règle de parsing (test réel du 04/11/2026) :
+            // - requête « who-has X tell Y » : on n'enregistre QUE (MAC émetteur, IP Y).
+            //   L'IP cible X n'est JAMAIS enregistrée — elle ne prouve pas que l'émetteur
+            //   la détient (c'était la source d'entrées fantômes).
+            // - réponse « is-at » : on enregistre (MAC du répondant, IP du répondant),
+            //   c'est-à-dire les champs « sender » de l'en-tête ARP dans les deux cas.
+            //   NB : l'IP Y peut être 0.0.0.0 (probe ARP/APIPA) : la MAC est alors
+            //   enregistrée sans IP confirmée.
             DeviceObservation?.Invoke(mac, ip);
         }
         catch (Exception ex)

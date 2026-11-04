@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using DeviceFinder.App.Models;
 using DeviceFinder.App.Services;
+using Microsoft.Web.WebView2.Core;
 
 namespace DeviceFinder.App;
 
@@ -25,9 +26,13 @@ public partial class MainWindow : Window
 
     private AdapterInfo? _selectedAdapter;
     private bool _suppressAdapterEvents;
+    private bool _suppressDetailEvents;
     private bool _openingDevice;
     private bool _probingManual;
     private bool _closing;
+    private bool _browserInitialized;
+    private bool _browserUnavailable;
+    private bool _suppressExternalCheckEvents;
 
     public MainWindow()
     {
@@ -50,6 +55,14 @@ public partial class MainWindow : Window
                 StatusBar.Text = $"Device détecté : {d.Mac} ({d.Vendor})";
             }
         });
+        _store.DeviceUpdated += d => Dispatcher.BeginInvoke(() =>
+        {
+            // Le panneau de détail suit le device sélectionné (IP, historique, état).
+            if (ReferenceEquals(DeviceListView.SelectedItem, d))
+            {
+                UpdateDetailPanel(d);
+            }
+        });
 
         _passiveListener.DeviceObservation += OnObservation;
         _arpCapture.DeviceObservation += OnObservation;
@@ -65,8 +78,12 @@ public partial class MainWindow : Window
                 device.OnPropertyChangedExternal(nameof(Device.LastSeenText));
             }
             ApipaStatusText.Text = _apipaScan.IsRunning
-                ? $"Scan APIPA : {_apipaScan.ProgressPercent} %"
+                ? $"Scan APIPA : {_apipaScan.ProgressPercent} % — {FormatDuration(_apipaScan.Elapsed)}"
                 : "";
+            if (DeviceListView.SelectedItem is Device selected)
+            {
+                DetailLastSeen.Text = selected.LastSeen.ToString("HH:mm:ss");
+            }
         };
         _statusClock.Start();
     }
@@ -80,7 +97,18 @@ public partial class MainWindow : Window
         {
             return;
         }
+        // Fusion par MAC : une seule entrée par MAC normalisée, l'IP confirmée la
+        // plus récente remplace l'ancienne (qui part dans l'historique).
         _store.Report(mac, ip);
+    }
+
+    private static string FormatDuration(TimeSpan elapsed)
+    {
+        if (elapsed.TotalMinutes >= 1)
+        {
+            return $"{(int)elapsed.TotalMinutes} min {elapsed.Seconds:D2} s";
+        }
+        return $"{(int)elapsed.TotalSeconds} s";
     }
 
     // ---------------------------------------------------------------- UI
@@ -106,6 +134,10 @@ public partial class MainWindow : Window
         {
             StatusBar.Text = "Aucune carte Ethernet détectée.";
         }
+
+        _suppressExternalCheckEvents = true;
+        UseExternalBrowserCheck.IsChecked = _settings.UseExternalBrowser;
+        _suppressExternalCheckEvents = false;
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -142,7 +174,6 @@ public partial class MainWindow : Window
             var previous = (AdapterCombo.SelectedItem as AdapterInfo)?.Id;
             var adapters = NetworkAdapterService.GetEthernetAdapters();
             AdapterCombo.ItemsSource = adapters;
-            AdapterCombo.DisplayMemberPath = "";
             var toSelect = adapters.FirstOrDefault(a => a.Id == previous)
                            ?? adapters.FirstOrDefault();
             AdapterCombo.SelectedItem = toSelect;
@@ -313,14 +344,16 @@ public partial class MainWindow : Window
         StatusBar.Text = "Config réseau restaurée : aucun alias posé par l'application.";
     }
 
-    // ---------------------------------------------------------------- Liste
+    // ---------------------------------------------------------------- Liste et panneau de détail
 
     private void DeviceListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         bool selected = DeviceListView.SelectedItem is Device;
         OpenWebButton.IsEnabled = selected;
+        OpenExternalButton.IsEnabled = selected;
         CopyMacButton.IsEnabled = selected;
         CopyIpButton.IsEnabled = selected;
+        UpdateDetailPanel(DeviceListView.SelectedItem as Device);
     }
 
     private void DeviceListView_KeyDown(object sender, KeyEventArgs e)
@@ -346,6 +379,144 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Remplit le panneau de détail (MAC, constructeur, IP, mode, historique, réglages web).</summary>
+    private void UpdateDetailPanel(Device? device)
+    {
+        _suppressDetailEvents = true;
+        try
+        {
+            if (device is null)
+            {
+                DetailMac.Text = "—";
+                DetailVendor.Text = "Sélectionnez un device dans la liste.";
+                DetailIp.Text = "—";
+                DetailMode.Text = "—";
+                DetailStatus.Text = "—";
+                DetailFirstSeen.Text = "—";
+                DetailLastSeen.Text = "—";
+                DetailAlias.Text = "—";
+                DetailHistoryView.ItemsSource = null;
+                DetailHistoryEmpty.Visibility = Visibility.Visible;
+                DetailUrlPreview.Text = "http://—/";
+                return;
+            }
+
+            DetailMac.Text = device.Mac;
+            DetailVendor.Text = device.Vendor;
+            DetailIp.Text = device.IpDisplay;
+            DetailMode.Text = device.ModeDisplay;
+            DetailStatus.Text = device.StatusText;
+            DetailFirstSeen.Text = device.FirstSeen.ToString("dd/MM/yyyy HH:mm:ss");
+            DetailLastSeen.Text = device.LastSeen.ToString("HH:mm:ss");
+
+            var alias = _aliasService.GetAliases()
+                .FirstOrDefault(a => string.Equals(a.DeviceMac, device.Mac, StringComparison.OrdinalIgnoreCase))
+                ?? _aliasService.GetAliases().FirstOrDefault(a =>
+                    a.Ip is not null && device.CurrentIp is not null
+                    && a.Ip.Split('.').Take(3).SequenceEqual(device.CurrentIp.Split('.').Take(3)));
+            DetailAlias.Text = alias?.Ip ?? "aucune";
+
+            var history = device.IpHistory.Reverse().ToList();
+            DetailHistoryView.ItemsSource = history;
+            DetailHistoryEmpty.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            var config = GetWebConfig(device);
+            ProtocolCombo.SelectedIndex = config.Protocol == "https" ? 1 : 0;
+            PortCombo.Text = config.Port > 0 ? config.Port.ToString() : "80";
+            UpdateUrlPreview(device);
+        }
+        finally
+        {
+            _suppressDetailEvents = false;
+        }
+    }
+
+    private Device? SelectedDevice => DeviceListView.SelectedItem as Device;
+
+    /// <summary>Réglages web (protocole, port) persistés pour un device.</summary>
+    private DeviceWebConfig GetWebConfig(Device device)
+    {
+        if (_settings.DeviceWeb.TryGetValue(device.Mac, out var config))
+        {
+            return config;
+        }
+        return new DeviceWebConfig();
+    }
+
+    private void UpdateUrlPreview(Device? device)
+    {
+        if (device?.CurrentIp is null)
+        {
+            DetailUrlPreview.Text = "http://—/";
+            return;
+        }
+        DetailUrlPreview.Text = DeviceOpenerService.BuildUrl(
+            device.CurrentIp, GetProtocol(), GetPort());
+    }
+
+    private string GetProtocol() =>
+        (ProtocolCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() == "https" ? "https" : "http";
+
+    private int GetPort()
+    {
+        var text = PortCombo.Text?.Trim() ?? "";
+        return int.TryParse(text, out var port) && port > 0 && port <= 65535 ? port : 80;
+    }
+
+    private void ProtocolCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // Peut être levé pendant InitializeComponent (ComboBoxItem IsSelected=True)
+        // avant que les autres contrôles du panneau ne soient créés.
+        if (_suppressDetailEvents || PortCombo is null || !IsLoaded)
+        {
+            return;
+        }
+        // Confort : basculer http↔https échange le port si c'est celui par défaut de l'autre protocole.
+        int port = GetPort();
+        if (GetProtocol() == "https" && port == 80)
+        {
+            _suppressDetailEvents = true;
+            PortCombo.Text = "443";
+            _suppressDetailEvents = false;
+        }
+        else if (GetProtocol() == "http" && port == 443)
+        {
+            _suppressDetailEvents = true;
+            PortCombo.Text = "80";
+            _suppressDetailEvents = false;
+        }
+        SaveWebConfig();
+    }
+
+    private void PortCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SaveWebConfig();
+        }
+    }
+
+    private void PortCombo_LostFocus(object sender, RoutedEventArgs e) => SaveWebConfig();
+
+    /// <summary>Persiste les réglages web du device sélectionné (clé = MAC).</summary>
+    private void SaveWebConfig()
+    {
+        if (_suppressDetailEvents || SelectedDevice is not Device device)
+        {
+            return;
+        }
+        _settings.DeviceWeb[device.Mac] = new DeviceWebConfig
+        {
+            Protocol = GetProtocol(),
+            Port = GetPort(),
+        };
+        _settings.Save();
+        UpdateUrlPreview(device);
+    }
+
+    // ---------------------------------------------------------------- Ouverture des pages web
+
     private void OpenWebButton_Click(object sender, RoutedEventArgs e) => OpenSelectedDevice();
 
     private void CopyMacButton_Click(object sender, RoutedEventArgs e)
@@ -364,6 +535,17 @@ public partial class MainWindow : Window
             Clipboard.SetText(device.CurrentIp ?? "");
             StatusBar.Text = $"IP copiée : {device.CurrentIp ?? "—"}";
         }
+    }
+
+    private async void OpenExternalButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedDevice is not Device device || device.CurrentIp is null)
+        {
+            return;
+        }
+        var config = GetWebConfig(device);
+        await OpenUrlAsync(DeviceOpenerService.BuildUrl(device.CurrentIp, config.Protocol, config.Port));
+        StatusBar.Text = "Page ouverte dans le navigateur externe.";
     }
 
     private async void OpenSelectedDevice()
@@ -392,19 +574,32 @@ public partial class MainWindow : Window
         OpenWebButton.IsEnabled = false;
         try
         {
+            var config = GetWebConfig(device);
             var result = await _opener.OpenDeviceAsync(
                 _selectedAdapter,
                 device,
+                config.Protocol,
+                config.Port,
                 message => MessageBox.Show(this, message, "Conflit de sous-réseau",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
                 message => Dispatcher.BeginInvoke(() => StatusBar.Text = message));
-            StatusBar.Text = result.Outcome switch
+            switch (result.Outcome)
             {
-                OpenOutcome.OpenedDirect => $"Page ouverte : {result.Url}",
-                OpenOutcome.OpenedAfterAlias => result.Message ?? $"Page ouverte : {result.Url}",
-                OpenOutcome.Cancelled => "Ouverture annulée (conflit de sous-réseau).",
-                _ => result.Message ?? "Échec de l'ouverture.",
-            };
+                case OpenOutcome.OpenedDirect:
+                    await OpenUrlAsync(result.Url!);
+                    StatusBar.Text = $"Page ouverte : {result.Url}";
+                    break;
+                case OpenOutcome.OpenedAfterAlias:
+                    await OpenUrlAsync(result.Url!);
+                    StatusBar.Text = result.Message ?? $"Page ouverte : {result.Url}";
+                    break;
+                case OpenOutcome.Cancelled:
+                    StatusBar.Text = "Ouverture annulée (conflit de sous-réseau).";
+                    break;
+                default:
+                    StatusBar.Text = result.Message ?? "Échec de l'ouverture.";
+                    break;
+            }
         }
         catch (Exception ex)
         {
@@ -473,7 +668,10 @@ public partial class MainWindow : Window
             }
 
             StatusBar.Text = $"Sonde en cours : {ips.Count} adresse(s)…";
-            var results = await ManualProbeService.ProbeAsync(ips);
+            var sourceIp = ensure.AliasIp is not null
+                ? System.Net.IPAddress.Parse(ensure.AliasIp)
+                : adapter.PrimaryIpv4;
+            var results = await ManualProbeService.ProbeAsync(ips, sourceIp);
             var items = new List<ManualProbeItem>(results.Count);
             foreach (var r in results)
             {
@@ -511,7 +709,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ManualResultsView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private async void ManualResultsView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject source || FindAncestor<ListViewItem>(source) is null)
         {
@@ -521,14 +719,97 @@ public partial class MainWindow : Window
         {
             return;
         }
+        await OpenUrlAsync($"http://{item.Ip}/");
+        StatusBar.Text = $"Page ouverte : http://{item.Ip}/";
+    }
+
+    // ---------------------------------------------------------------- Navigateur intégré (WebView2)
+
+    /// <summary>
+    /// Vrai si le runtime WebView2 est présent sur la machine. S'il manque, les pages
+    /// basculent automatiquement vers le navigateur externe avec un message explicite —
+    /// aucun téléchargement n'est tenté (application 100 % hors-ligne).
+    /// </summary>
+    private static bool IsWebView2RuntimeAvailable()
+    {
+        try
+        {
+            var version = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            return !string.IsNullOrEmpty(version);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> EnsureBrowserAsync()
+    {
+        if (_browserInitialized)
+        {
+            return true;
+        }
+        if (_browserUnavailable || !IsWebView2RuntimeAvailable())
+        {
+            _browserUnavailable = true;
+            BrowserUnavailablePanel.Visibility = Visibility.Visible;
+            return false;
+        }
+        try
+        {
+            await Browser.EnsureCoreWebView2Async();
+            Browser.CoreWebView2.SourceChanged += (_, _) =>
+            {
+                AddressBox.Text = Browser.Source?.ToString() ?? "";
+                UpdateNavigationButtons();
+            };
+            Browser.CoreWebView2.NavigationCompleted += (_, _) => UpdateNavigationButtons();
+            _browserInitialized = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _browserUnavailable = true;
+            BrowserUnavailablePanel.Visibility = Visibility.Visible;
+            BrowserUnavailableText.Text =
+                "Le navigateur intégré (WebView2) n'a pas pu démarrer : " + ex.Message +
+                " Les pages s'ouvrent dans le navigateur externe.";
+            return false;
+        }
+    }
+
+    private void UpdateNavigationButtons()
+    {
+        BrowserBackButton.IsEnabled = Browser.CoreWebView2?.CanGoBack ?? false;
+        BrowserForwardButton.IsEnabled = Browser.CoreWebView2?.CanGoForward ?? false;
+    }
+
+    /// <summary>
+    /// Ouvre une URL dans le navigateur intégré (onglet « Navigateur »), ou dans le
+    /// navigateur externe si demandé par le réglage ou si le runtime WebView2 manque.
+    /// </summary>
+    private async Task OpenUrlAsync(string url)
+    {
+        bool wantExternal = _settings.UseExternalBrowser || !await EnsureBrowserAsync();
+        if (!wantExternal)
+        {
+            MainTabs.SelectedIndex = 1;
+            Browser.CoreWebView2!.Navigate(url);
+            AddressBox.Text = url;
+            return;
+        }
+        if (!_settings.UseExternalBrowser)
+        {
+            // Runtime WebView2 absent : bascule explicite, jamais de téléchargement tenté.
+            StatusBar.Text = "Runtime WebView2 absent — ouverture dans le navigateur externe.";
+        }
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = $"http://{item.Ip}/",
+                FileName = url,
                 UseShellExecute = true,
             });
-            StatusBar.Text = $"Page ouverte : http://{item.Ip}/";
         }
         catch (Exception ex)
         {
@@ -536,6 +817,81 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    private async void AddressGoButton_Click(object sender, RoutedEventArgs e) => await NavigateAddressBoxAsync();
+
+    private async void AddressBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await NavigateAddressBoxAsync();
+        }
+    }
+
+    private async Task NavigateAddressBoxAsync()
+    {
+        var text = (AddressBox.Text ?? "").Trim();
+        if (text.Length == 0)
+        {
+            return;
+        }
+        var url = text.Contains("://", StringComparison.Ordinal) ? text : $"http://{text}";
+        if (!await EnsureBrowserAsync())
+        {
+            StatusBar.Text = "Runtime WebView2 absent — entrez l'URL depuis le navigateur externe.";
+            return;
+        }
+        Browser.CoreWebView2!.Navigate(url);
+    }
+
+    private void BrowserBackButton_Click(object sender, RoutedEventArgs e) =>
+        Browser.CoreWebView2?.GoBack();
+
+    private void BrowserForwardButton_Click(object sender, RoutedEventArgs e) =>
+        Browser.CoreWebView2?.GoForward();
+
+    private void BrowserReloadButton_Click(object sender, RoutedEventArgs e) =>
+        Browser.CoreWebView2?.Reload();
+
+    private void OpenInExternalButton_Click(object sender, RoutedEventArgs e)
+    {
+        var url = Browser.Source?.ToString();
+        if (string.IsNullOrEmpty(url))
+        {
+            url = (AddressBox.Text ?? "").Trim();
+            if (url.Length == 0)
+            {
+                return;
+            }
+            url = url.Contains("://", StringComparison.Ordinal) ? url : $"http://{url}";
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Impossible d'ouvrir le navigateur : {ex.Message}", "Device Finder",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void UseExternalBrowserCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressExternalCheckEvents)
+        {
+            return;
+        }
+        _settings.UseExternalBrowser = UseExternalBrowserCheck.IsChecked == true;
+        _settings.Save();
+    }
+
+    // ---------------------------------------------------------------- Utilitaires
 
     private static T? FindAncestor<T>(DependencyObject node) where T : DependencyObject
     {

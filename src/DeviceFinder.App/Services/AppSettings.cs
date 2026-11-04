@@ -15,6 +15,18 @@ public sealed class AliasRecord
 }
 
 /// <summary>
+/// Réglages web (protocole, port) d'un device, persistés par adresse MAC.
+/// </summary>
+public sealed class DeviceWebConfig
+{
+    /// <summary>« http » ou « https ».</summary>
+    public string Protocol { get; set; } = "http";
+
+    /// <summary>Port de la page d'administration (80 par défaut).</summary>
+    public int Port { get; set; } = 80;
+}
+
+/// <summary>
 /// Paramètres d'application persistés dans %APPDATA%\DeviceFinder\settings.json.
 /// </summary>
 public sealed class AppSettings
@@ -26,8 +38,14 @@ public sealed class AppSettings
 
     public string? SelectedAdapterId { get; set; }
 
-    /// <summary>Étape 3 : navigateur intégré WebView2. À cette étape : navigateur externe.</summary>
-    public bool UseInternalBrowser { get; set; }
+    /// <summary>
+    /// Vrai = ouvrir les pages dans le navigateur externe au lieu du navigateur
+    /// intégré WebView2. Faux par défaut (navigateur intégré).
+    /// </summary>
+    public bool UseExternalBrowser { get; set; }
+
+    /// <summary>Réglages web par device, clé = MAC normalisée.</summary>
+    public Dictionary<string, DeviceWebConfig> DeviceWeb { get; set; } = new();
 
     /// <summary>IP alias posées par l'application (identifiables, nettoyables).</summary>
     public List<AliasRecord> Aliases { get; set; } = new();

@@ -102,12 +102,16 @@ public static class ManualProbeService
         return ips;
     }
 
-    /// <summary>Sonde chaque IP en parallèle : résolution MAC (SendARP) + ping ICMP.</summary>
-    public static async Task<List<ManualProbeResult>> ProbeAsync(IEnumerable<string> ips)
+    /// <summary>
+    /// Sonde chaque IP en parallèle : résolution MAC (SendARP) + ping ICMP.
+    /// <paramref name="sourceIp"/> = IP alias posée sur la carte sélectionnée :
+    /// SendARP sort alors uniquement sur cette carte (ciblage strict).
+    /// </summary>
+    public static async Task<List<ManualProbeResult>> ProbeAsync(IEnumerable<string> ips, IPAddress? sourceIp = null)
     {
         var tasks = ips.Select(async ip =>
         {
-            var mac = SendArpResolver.TryResolve(IPAddress.Parse(ip));
+            var mac = SendArpResolver.TryResolve(IPAddress.Parse(ip), sourceIp);
             bool pingOk = await ReachabilityMonitor.PingAsync(ip, 800);
             return new ManualProbeResult(ip, mac is null ? null : SendArpResolver.FormatMac(mac), pingOk);
         });

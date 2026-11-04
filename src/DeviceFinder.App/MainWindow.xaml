@@ -1,8 +1,9 @@
 <Window x:Class="DeviceFinder.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Device Finder — détection des équipements RJ45"
-        Height="720" Width="1180" MinHeight="520" MinWidth="860"
+        Height="760" Width="1280" MinHeight="560" MinWidth="960"
         WindowStartupLocation="CenterScreen"
         Loaded="Window_Loaded" Closing="Window_Closing">
 
@@ -11,8 +12,6 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -25,152 +24,288 @@
                       SelectionChanged="AdapterCombo_SelectionChanged"/>
         </DockPanel>
 
-        <!-- Bandeau Npcap -->
-        <Border x:Name="NpcapStatusBorder" Grid.Row="1" Margin="0,0,0,8"
-                Background="#FFF8E1" BorderBrush="#E6A817" BorderThickness="1"
-                CornerRadius="4" Padding="8,5" Visibility="Collapsed">
-            <DockPanel>
-                <Button x:Name="InstallNpcapButton" DockPanel.Dock="Right" Content="Installer Npcap…"
-                        Padding="12,3" Margin="8,0,0,0" Click="InstallNpcapButton_Click"/>
-                <TextBlock x:Name="NpcapStatusText" TextWrapping="Wrap" VerticalAlignment="Center"
-                           Text="Capture ARP indisponible — Npcap n'est pas installé. La détection fonctionne toujours (broadcasts, scan APIPA), mais les équipements en IP fixe silencieux ne seront pas détectés."/>
-            </DockPanel>
-        </Border>
-
-        <!-- Bandeau résidus de session précédente -->
-        <Border x:Name="ResidualAliasesBorder" Grid.Row="1" Margin="0,0,0,8"
-                Background="#FDE7E7" BorderBrush="#C0392B" BorderThickness="1"
-                CornerRadius="4" Padding="8,5" Visibility="Collapsed">
-            <DockPanel>
-                <Button x:Name="CleanResidualButton" DockPanel.Dock="Right" Content="Supprimer ces alias"
-                        Padding="12,3" Margin="8,0,0,0" Click="CleanResidualButton_Click"/>
-                <TextBlock x:Name="ResidualAliasesText" TextWrapping="Wrap" VerticalAlignment="Center"/>
-            </DockPanel>
-        </Border>
-
-        <!-- Liste des devices -->
-        <ListView x:Name="DeviceListView" Grid.Row="2"
-                  SelectionMode="Single"
-                  MouseDoubleClick="DeviceListView_MouseDoubleClick"
-                  KeyDown="DeviceListView_KeyDown"
-                  SelectionChanged="DeviceListView_SelectionChanged"
-                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-            <ListView.View>
-                <GridView>
-                    <GridViewColumn Header="Adresse MAC" Width="160">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Mac}" FontWeight="Bold"/>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="Constructeur" Width="230">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="IP détectée" Width="130">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding IpDisplay}"/>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="Mode" Width="90">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding ModeDisplay}"/>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="État" Width="110">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"/>
-                                    <TextBlock Text="{Binding StatusText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="Dernière vue" Width="100">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding LastSeenText}"/>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                </GridView>
-            </ListView.View>
-        </ListView>
-
-        <!-- Actions sur le device sélectionné -->
-        <WrapPanel Grid.Row="3" Margin="0,8,0,0">
-            <Button x:Name="OpenWebButton" Content="Ouvrir la page web (Entrée)" Padding="12,5"
-                    Margin="0,0,8,0" Click="OpenWebButton_Click" IsEnabled="False"/>
-            <Button x:Name="CopyMacButton" Content="Copier la MAC" Padding="12,5"
-                    Margin="0,0,8,0" Click="CopyMacButton_Click" IsEnabled="False"/>
-            <Button x:Name="CopyIpButton" Content="Copier l'IP" Padding="12,5"
-                    Margin="0,0,8,0" Click="CopyIpButton_Click" IsEnabled="False"/>
-            <Button x:Name="RestoreNetworkButton" Content="Restaurer la config réseau" Padding="12,5"
-                    Margin="0,0,8,0" Click="RestoreNetworkButton_Click"/>
-        </WrapPanel>
-
-        <!-- Mode IP manuelle : utilisable sans Npcap -->
-        <GroupBox Grid.Row="4" Margin="0,10,0,0" Header="IP manuelle — sonder une IP ou une petite plage">
-            <StackPanel>
-                <DockPanel Margin="0,2,0,4">
-                    <Button x:Name="ManualProbeButton" DockPanel.Dock="Right" Content="Sonder" Padding="14,3"
-                            Margin="8,0,0,0" Click="ManualProbeButton_Click"/>
-                    <TextBlock Text="IP ou plage :" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <TextBox x:Name="ManualIpBox" Width="230" VerticalAlignment="Center"
-                             KeyDown="ManualIpBox_KeyDown"/>
-                    <TextBlock Foreground="#888888" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
-                               Text="Ex. 10.0.0.50 · 192.168.1.50-60 · 172.16.0.10-172.16.0.20 — pose un alias si besoin puis sonde ; double-clic sur un résultat pour ouvrir sa page web."/>
+        <!-- Bandeaux d'avertissement (empilés, jamais superposés) -->
+        <StackPanel Grid.Row="1" Margin="0,0,0,8">
+            <!-- Bandeau Npcap -->
+            <Border x:Name="NpcapStatusBorder" Margin="0,0,0,4"
+                    Background="#FFF8E1" BorderBrush="#E6A817" BorderThickness="1"
+                    CornerRadius="4" Padding="8,5" Visibility="Collapsed">
+                <DockPanel>
+                    <Button x:Name="InstallNpcapButton" DockPanel.Dock="Right" Content="Installer Npcap…"
+                            Padding="12,3" Margin="8,0,0,0" Click="InstallNpcapButton_Click"/>
+                    <TextBlock x:Name="NpcapStatusText" TextWrapping="Wrap" VerticalAlignment="Center"
+                               Text="Capture ARP indisponible — Npcap n'est pas installé. La détection fonctionne toujours (broadcasts, scan APIPA), mais les équipements en IP fixe silencieux ne seront pas détectés."/>
                 </DockPanel>
-                <ListView x:Name="ManualResultsView" Height="110"
-                          MouseDoubleClick="ManualResultsView_MouseDoubleClick"
-                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Header="IP" Width="130">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding Ip}" FontWeight="Bold"/>
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="Adresse MAC" Width="160">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding Mac}"/>
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="Constructeur" Width="230">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                            <GridViewColumn Header="État" Width="140">
-                                <GridViewColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding Status}"/>
-                                    </DataTemplate>
-                                </GridViewColumn.CellTemplate>
-                            </GridViewColumn>
-                        </GridView>
-                    </ListView.View>
-                </ListView>
-            </StackPanel>
-        </GroupBox>
+            </Border>
+
+            <!-- Bandeau résidus de session précédente -->
+            <Border x:Name="ResidualAliasesBorder"
+                    Background="#FDE7E7" BorderBrush="#C0392B" BorderThickness="1"
+                    CornerRadius="4" Padding="8,5" Visibility="Collapsed">
+                <DockPanel>
+                    <Button x:Name="CleanResidualButton" DockPanel.Dock="Right" Content="Supprimer ces alias"
+                            Padding="12,3" Margin="8,0,0,0" Click="CleanResidualButton_Click"/>
+                    <TextBlock x:Name="ResidualAliasesText" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- Zone principale : onglets Détection / Navigateur -->
+        <TabControl x:Name="MainTabs" Grid.Row="2">
+
+            <!-- ============================ Détection ============================ -->
+            <TabItem Header="Détection">
+                <Grid Margin="8,8,8,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="330"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Liste des devices -->
+                    <ListView x:Name="DeviceListView" Grid.Row="0" Grid.Column="0"
+                              SelectionMode="Single"
+                              MouseDoubleClick="DeviceListView_MouseDoubleClick"
+                              KeyDown="DeviceListView_KeyDown"
+                              SelectionChanged="DeviceListView_SelectionChanged"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Adresse MAC" Width="160">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Mac}" FontWeight="Bold"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Constructeur" Width="210">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="IP détectée" Width="120">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding IpDisplay}"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Mode" Width="80">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding ModeDisplay}"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="État" Width="110">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"/>
+                                                <TextBlock Text="{Binding StatusText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Dernière vue" Width="100">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding LastSeenText}"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+
+                    <!-- Actions sur le device sélectionné -->
+                    <WrapPanel Grid.Row="1" Grid.Column="0" Margin="0,8,0,0">
+                        <Button x:Name="OpenWebButton" Content="Ouvrir la page web (Entrée)" Padding="12,5"
+                                Margin="0,0,8,0" Click="OpenWebButton_Click" IsEnabled="False"/>
+                        <Button x:Name="OpenExternalButton" Content="Ouvrir dans le navigateur externe" Padding="12,5"
+                                Margin="0,0,8,0" Click="OpenExternalButton_Click" IsEnabled="False"/>
+                        <Button x:Name="CopyMacButton" Content="Copier la MAC" Padding="12,5"
+                                Margin="0,0,8,0" Click="CopyMacButton_Click" IsEnabled="False"/>
+                        <Button x:Name="CopyIpButton" Content="Copier l'IP" Padding="12,5"
+                                Margin="0,0,8,0" Click="CopyIpButton_Click" IsEnabled="False"/>
+                        <Button x:Name="RestoreNetworkButton" Content="Restaurer la config réseau" Padding="12,5"
+                                Margin="0,0,8,0" Click="RestoreNetworkButton_Click"/>
+                    </WrapPanel>
+
+                    <!-- Mode IP manuelle : utilisable sans Npcap -->
+                    <GroupBox Grid.Row="2" Grid.Column="0" Margin="0,10,0,0" Header="IP manuelle — sonder une IP ou une petite plage">
+                        <StackPanel>
+                            <DockPanel Margin="0,2,0,4">
+                                <Button x:Name="ManualProbeButton" DockPanel.Dock="Right" Content="Sonder" Padding="14,3"
+                                        Margin="8,0,0,0" Click="ManualProbeButton_Click"/>
+                                <TextBlock Text="IP ou plage :" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBox x:Name="ManualIpBox" Width="230" VerticalAlignment="Center"
+                                         KeyDown="ManualIpBox_KeyDown"/>
+                                <TextBlock Foreground="#888888" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
+                                           Text="Ex. 10.0.0.50 · 192.168.1.50-60 · 172.16.0.10-172.16.0.20 — pose un alias si besoin puis sonde ; double-clic sur un résultat pour ouvrir sa page web."/>
+                            </DockPanel>
+                            <ListView x:Name="ManualResultsView" Height="110"
+                                      MouseDoubleClick="ManualResultsView_MouseDoubleClick"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.View>
+                                    <GridView>
+                                        <GridViewColumn Header="IP" Width="130">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Ip}" FontWeight="Bold"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="Adresse MAC" Width="160">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Mac}"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="Constructeur" Width="230">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="État" Width="140">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Status}"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <!-- Panneau de détail du device sélectionné -->
+                    <GroupBox Grid.Row="0" Grid.RowSpan="3" Grid.Column="2" Margin="8,0,0,0"
+                              Header="Détail du device sélectionné">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <TextBlock x:Name="DetailMac" Text="—" FontSize="16" FontWeight="Bold"
+                                           Margin="0,4,0,2" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="DetailVendor" Foreground="#555555" Margin="0,0,0,8"
+                                           TextWrapping="Wrap"/>
+
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition/>
+                                        <RowDefinition/>
+                                        <RowDefinition/>
+                                        <RowDefinition/>
+                                        <RowDefinition/>
+                                        <RowDefinition/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="IP actuelle :" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailIp" Grid.Column="1" FontWeight="Bold"/>
+                                    <TextBlock Text="Mode :" Grid.Row="1" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailMode" Grid.Row="1" Grid.Column="1"/>
+                                    <TextBlock Text="État :" Grid.Row="2" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailStatus" Grid.Row="2" Grid.Column="1"/>
+                                    <TextBlock Text="Première vue :" Grid.Row="3" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailFirstSeen" Grid.Row="3" Grid.Column="1"/>
+                                    <TextBlock Text="Dernière vue :" Grid.Row="4" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailLastSeen" Grid.Row="4" Grid.Column="1"/>
+                                    <TextBlock Text="IP alias posée :" Grid.Row="5" Margin="0,0,8,2"/>
+                                    <TextBlock x:Name="DetailAlias" Grid.Row="5" Grid.Column="1"/>
+                                </Grid>
+
+                                <TextBlock Text="Historique des IP vues :" FontWeight="Bold" Margin="0,10,0,4"/>
+                                <ListView x:Name="DetailHistoryView" MaxHeight="140"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListView.View>
+                                        <GridView>
+                                            <GridViewColumn Header="IP" Width="130">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding}"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                        </GridView>
+                                    </ListView.View>
+                                </ListView>
+                                <TextBlock x:Name="DetailHistoryEmpty" Text="Aucune autre IP vue."
+                                           Foreground="#888888" Margin="0,4,0,0"/>
+
+                                <Separator Margin="0,12,0,10"/>
+                                <TextBlock Text="Page web de ce device :" FontWeight="Bold" Margin="0,0,0,6"/>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="Protocole :" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="ProtocolCombo" Width="90" VerticalAlignment="Center"
+                              SelectionChanged="ProtocolCombo_SelectionChanged">
+                                        <ComboBoxItem Content="http" IsSelected="True"/>
+                                        <ComboBoxItem Content="https"/>
+                                    </ComboBox>
+                                    <TextBlock Text="Port :" VerticalAlignment="Center" Margin="14,0,8,0"/>
+                                    <ComboBox x:Name="PortCombo" Width="90" IsEditable="True" VerticalAlignment="Center"
+                                              KeyDown="PortCombo_KeyDown" LostFocus="PortCombo_LostFocus">
+                                        <ComboBoxItem Content="80" IsSelected="True"/>
+                                        <ComboBoxItem Content="443"/>
+                                        <ComboBoxItem Content="8000"/>
+                                        <ComboBoxItem Content="8080"/>
+                                        <ComboBoxItem Content="8081"/>
+                                        <ComboBoxItem Content="8443"/>
+                                    </ComboBox>
+                                </DockPanel>
+                                <TextBlock x:Name="DetailUrlPreview" Foreground="#555555" TextWrapping="Wrap"
+                                           Text="http://—/"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </GroupBox>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ Navigateur ============================ -->
+            <TabItem Header="Navigateur">
+                <DockPanel Margin="8,8,8,4">
+                    <ToolBarTray DockPanel.Dock="Top" IsLocked="True">
+                        <ToolBar Band="0" BandIndex="0">
+                            <Button x:Name="BrowserBackButton" Content="←" Width="32" Click="BrowserBackButton_Click"/>
+                            <Button x:Name="BrowserForwardButton" Content="→" Width="32" Click="BrowserForwardButton_Click"/>
+                            <Button x:Name="BrowserReloadButton" Content="Actualiser" Padding="10,3" Click="BrowserReloadButton_Click"/>
+                            <Separator/>
+                            <TextBox x:Name="AddressBox" Width="420" KeyDown="AddressBox_KeyDown"/>
+                            <Button x:Name="AddressGoButton" Content="Aller" Padding="10,3" Click="AddressGoButton_Click"/>
+                            <Separator/>
+                            <Button x:Name="OpenInExternalButton" Content="Ouvrir dans le navigateur externe"
+                                    Padding="10,3" Click="OpenInExternalButton_Click"/>
+                            <CheckBox x:Name="UseExternalBrowserCheck" VerticalAlignment="Center" Margin="8,0,0,0"
+                                      Content="Toujours utiliser le navigateur externe"
+                                      Checked="UseExternalBrowserCheck_Changed" Unchecked="UseExternalBrowserCheck_Changed"/>
+                        </ToolBar>
+                    </ToolBarTray>
+                    <Grid>
+                        <wv2:WebView2 x:Name="Browser"/>
+                        <Border x:Name="BrowserUnavailablePanel" Background="#FFF8E1"
+                                BorderBrush="#E6A817" BorderThickness="1" Padding="12" Visibility="Collapsed">
+                            <TextBlock x:Name="BrowserUnavailableText" TextWrapping="Wrap"
+                                       Text="Le runtime WebView2 n'est pas présent sur cette machine : les pages s'ouvrent dans le navigateur externe. Aucun téléchargement n'est tenté (application hors-ligne)."/>
+                        </Border>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
 
         <!-- Barre de statut -->
-        <DockPanel Grid.Row="5" Margin="0,10,0,0">
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
             <TextBlock x:Name="ApipaStatusText" DockPanel.Dock="Right" Foreground="#888888"
                        VerticalAlignment="Center"/>
             <TextBlock x:Name="StatusBar" Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>

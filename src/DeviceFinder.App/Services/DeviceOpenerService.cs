@@ -18,11 +18,13 @@ public sealed record OpenResult(OpenOutcome Outcome, string? Url = null, string?
 }
 
 /// <summary>
-/// Ouverture de la page web d'administration d'un device en un clic :
+/// Préparation de l'ouverture de la page web d'administration d'un device :
 /// - si le device est joignable : ouverture directe ;
 /// - sinon : ajout automatique (sans confirmation) d'une IP alias dans le sous-réseau
 ///   du device sur la carte Ethernet sélectionnée (idempotent : un alias existant dans
-///   le /24 est réutilisé), puis ouverture.
+///   le /24 est réutilisé), puis nouvelle tentative de ping.
+/// Le service construit l'URL finale (protocole et port propres au device) et la
+/// retourne : le choix du navigateur (intégré WebView2 ou externe) appartient à l'UI.
 /// Seul un conflit de sous-réseau avec une autre carte active demande une confirmation.
 /// </summary>
 public sealed class DeviceOpenerService
@@ -34,11 +36,22 @@ public sealed class DeviceOpenerService
         _aliasService = aliasService;
     }
 
+    /// <summary>Construit l'URL d'administration d'un device (le port par défaut du protocole est omis).</summary>
+    public static string BuildUrl(string ip, string protocol, int port)
+    {
+        var proto = protocol == "https" ? "https" : "http";
+        int defaultPort = proto == "https" ? 443 : 80;
+        var suffix = port > 0 && port != defaultPort ? $":{port}" : "";
+        return $"{proto}://{ip}{suffix}/";
+    }
+
     /// <param name="confirmSubnetConflict">Affiché à l'utilisateur ; retourne vrai pour continuer.</param>
     /// <param name="progress">Messages d'état affichés dans la barre de statut.</param>
     public async Task<OpenResult> OpenDeviceAsync(
         AdapterInfo adapter,
         Device device,
+        string protocol,
+        int port,
         Func<string, bool> confirmSubnetConflict,
         Action<string>? progress = null)
     {
@@ -47,6 +60,7 @@ public sealed class DeviceOpenerService
             return new OpenResult(OpenOutcome.Failed, Message: "IP inconnue pour ce device — laissez la détection continuer.");
         }
         var deviceIp = device.CurrentIp;
+        var url = BuildUrl(deviceIp, protocol, port);
         progress?.Invoke($"Test de joignabilité de {deviceIp}…");
         bool reachable = await ReachabilityMonitor.PingAsync(deviceIp, 900);
 
@@ -78,23 +92,9 @@ public sealed class DeviceOpenerService
             }
         }
 
-        var url = $"http://{deviceIp}/";
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            return new OpenResult(OpenOutcome.Failed, Message: $"Impossible d'ouvrir le navigateur : {ex.Message}");
-        }
-
         return reachable
             ? new OpenResult(OpenOutcome.OpenedDirect, Url: url)
             : new OpenResult(OpenOutcome.OpenedAfterAlias, Url: url, AliasIp: aliasIp,
-                Message: $"Page ouverte via l'alias {aliasIp} (le device ne répond toujours pas au ping : page peut-être lente ou sur un autre port).");
+                Message: $"Alias {aliasIp} posé (le device ne répond toujours pas au ping : page peut-être lente, sur un autre port, ou en HTTPS).");
     }
 }

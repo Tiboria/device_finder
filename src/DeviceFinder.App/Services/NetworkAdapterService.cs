@@ -16,6 +16,10 @@ public sealed record AdapterInfo
     public IReadOnlyList<IPAddress> Ipv4Addresses { get; init; } = Array.Empty<IPAddress>();
     /// <summary>MAC de la carte au format AA:BB:CC:DD:EE:FF.</summary>
     public string? Mac { get; init; }
+    /// <summary>Index IPv4 de la carte (iphlpapi) : sert à lier les sondes à cette carte.</summary>
+    public uint InterfaceIndex { get; init; }
+    /// <summary>Vrai pour une carte virtuelle (VMware, VirtualBox, Hyper-V, TAP/VPN…).</summary>
+    public bool IsVirtual { get; init; }
     public bool IsUp { get; init; }
     public OperationalStatus Status { get; init; }
 
@@ -23,7 +27,8 @@ public sealed record AdapterInfo
     {
         var ip = PrimaryIpv4?.ToString() ?? "pas d'IPv4";
         var state = IsUp ? "" : " (déconnectée)";
-        return $"{Name} — {ip}{state}";
+        var virtualMark = IsVirtual ? " (virtuelle)" : "";
+        return $"{Name} — {ip}{state}{virtualMark}";
     }
 }
 
@@ -32,10 +37,34 @@ public sealed record AdapterInfo
 /// </summary>
 public static class NetworkAdapterService
 {
-    /// <summary>Cartes Ethernet physiques (les WiFi, boucles, tunnels sont exclus).</summary>
+    /// <summary>
+    /// Mots-clés de cartes virtuelles (hyperviseurs, VPN/TAP, loopback, capteur Npcap…).
+    /// Un PC de technicien n'a normalement qu'une carte Ethernet physique à surveiller.
+    /// </summary>
+    private static readonly string[] VirtualKeywords =
+    {
+        "vmware", "virtualbox", "hyper-v", "vethernet", "virtual switch",
+        "km-test", "loopback", "wan miniport", "tap-windows", "tap-adapter",
+        "openvpn", "npcap", "winpcap", "bluetooth", "wi-fi direct",
+        "debug adapter", "rawip", "qos packet", "parallels", "virtual network",
+        "anyconnect", "globalprotect", "zerotier", "wireguard",
+    };
+
+    /// <summary>Vrai si la description correspond à une carte virtuelle connue.</summary>
+    public static bool LooksVirtual(string description)
+    {
+        return VirtualKeywords.Any(k => description.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Cartes Ethernet physiques uniquement (WiFi, boucles et tunnels exclus ;
+    /// les cartes virtuelles VMware/VirtualBox/Hyper-V/TAP/Npcap sont filtrées).
+    /// S'il ne reste aucune carte physique, toutes les cartes Ethernet sont
+    /// retournées avec le marqueur « virtuelle » plutôt qu'une liste vide.
+    /// </summary>
     public static List<AdapterInfo> GetEthernetAdapters()
     {
-        var result = new List<AdapterInfo>();
+        var all = new List<AdapterInfo>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (nic.NetworkInterfaceType != NetworkInterfaceType.Ethernet)
@@ -51,7 +80,16 @@ public static class NetworkAdapterService
             var mac = macBytes is { Length: 6 }
                 ? BitConverter.ToString(macBytes).Replace('-', ':')
                 : null;
-            result.Add(new AdapterInfo
+            uint ifIndex = 0;
+            try
+            {
+                ifIndex = (uint)(props.GetIPv4Properties()?.Index ?? 0);
+            }
+            catch
+            {
+                // Carte sans stack IPv4 : index inconnu, restera 0.
+            }
+            all.Add(new AdapterInfo
             {
                 Id = nic.Id,
                 Name = nic.Name,
@@ -59,11 +97,14 @@ public static class NetworkAdapterService
                 PrimaryIpv4 = v4s.FirstOrDefault(),
                 Ipv4Addresses = v4s,
                 Mac = mac,
+                InterfaceIndex = ifIndex,
+                IsVirtual = LooksVirtual(nic.Description),
                 IsUp = nic.OperationalStatus == OperationalStatus.Up,
                 Status = nic.OperationalStatus,
             });
         }
-        return result;
+        var physical = all.Where(a => !a.IsVirtual).ToList();
+        return physical.Count > 0 ? physical : all;
     }
 
     /// <summary>Convertit une IPv4 en entier (ordre réseau, big-endian).</summary>
