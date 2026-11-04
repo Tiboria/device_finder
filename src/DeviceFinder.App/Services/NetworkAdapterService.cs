@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 
 namespace DeviceFinder.App.Services;
 
@@ -16,8 +17,16 @@ public sealed record AdapterInfo
     public IReadOnlyList<IPAddress> Ipv4Addresses { get; init; } = Array.Empty<IPAddress>();
     /// <summary>MAC de la carte au format AA:BB:CC:DD:EE:FF.</summary>
     public string? Mac { get; init; }
-    /// <summary>Index IPv4 de la carte (iphlpapi) : sert à lier les sondes à cette carte.</summary>
+    /// <summary>
+    /// Index de la carte (NET_IFINDEX, celui de IP_PKTINFO/iphlpapi moderne).
+    /// Obtenu via GetAdapterIndex ; 0 si la résolution a échoué.
+    /// </summary>
     public uint InterfaceIndex { get; init; }
+    /// <summary>
+    /// Index IPv4 historique (GetIPv4Properties().Index) : peut différer du NET_IFINDEX.
+    /// Conservé pour la comparaison des paquets entrants.
+    /// </summary>
+    public uint Ipv4Index { get; init; }
     /// <summary>Vrai pour une carte virtuelle (VMware, VirtualBox, Hyper-V, TAP/VPN…).</summary>
     public bool IsVirtual { get; init; }
     public bool IsUp { get; init; }
@@ -57,6 +66,32 @@ public static class NetworkAdapterService
     }
 
     /// <summary>
+    /// Index de carte (NET_IFINDEX) à partir de l'Id/GUID NetworkInterface,
+    /// via GetAdapterIndex (iphlpapi). C'est l'index qu'IP_PKTINFO remonte pour
+    /// les datagrammes entrants — PAS l'index IPv4 historique, qui peut différer.
+    /// 0 si la résolution échoue.
+    /// </summary>
+    public static uint GetIfIndex(string adapterId)
+    {
+        try
+        {
+            var name = (adapterId ?? "").Trim().Trim('{', '}');
+            if (name.Length > 0 && GetAdapterIndex(name, out var index) == 0)
+            {
+                return index;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"GetIfIndex({adapterId}) échoué : {ex.Message}");
+        }
+        return 0;
+    }
+
+    [DllImport("iphlpapi.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetAdapterIndex(string adapterName, out uint ifIndex);
+
+    /// <summary>
     /// Cartes Ethernet physiques uniquement (WiFi, boucles et tunnels exclus ;
     /// les cartes virtuelles VMware/VirtualBox/Hyper-V/TAP/Npcap sont filtrées).
     /// S'il ne reste aucune carte physique, toutes les cartes Ethernet sont
@@ -80,14 +115,19 @@ public static class NetworkAdapterService
             var mac = macBytes is { Length: 6 }
                 ? BitConverter.ToString(macBytes).Replace('-', ':')
                 : null;
-            uint ifIndex = 0;
+            uint ipv4Index = 0;
             try
             {
-                ifIndex = (uint)(props.GetIPv4Properties()?.Index ?? 0);
+                ipv4Index = (uint)(props.GetIPv4Properties()?.Index ?? 0);
             }
             catch
             {
                 // Carte sans stack IPv4 : index inconnu, restera 0.
+            }
+            var ifIndex = GetIfIndex(nic.Id);
+            if (ifIndex == 0)
+            {
+                ifIndex = ipv4Index;
             }
             all.Add(new AdapterInfo
             {
@@ -98,6 +138,7 @@ public static class NetworkAdapterService
                 Ipv4Addresses = v4s,
                 Mac = mac,
                 InterfaceIndex = ifIndex,
+                Ipv4Index = ipv4Index,
                 IsVirtual = LooksVirtual(nic.Description),
                 IsUp = nic.OperationalStatus == OperationalStatus.Up,
                 Status = nic.OperationalStatus,

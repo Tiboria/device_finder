@@ -27,13 +27,30 @@ public sealed class BroadcastListenerService : IDisposable
 
     private readonly List<Socket> _sockets = new();
     private CancellationTokenSource? _cts;
-    private uint _interfaceIndex;
+    private uint _ifIndex;
+    private uint _ipv4Index;
     private IPAddress? _sourceIp;
+    private long _acceptedCount;
+    private long _rejectedCount;
+    private long _resolvedCount;
+    private long _unresolvedCount;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP source).</summary>
     public event Action<string, string>? DeviceObservation;
 
     public bool IsRunning { get; private set; }
+
+    /// <summary>Datagrammes acceptés (arrivés sur la carte sélectionnée).</summary>
+    public long AcceptedCount => _acceptedCount;
+
+    /// <summary>Datagrammes rejetés : arrivés sur une autre carte (WiFi, VPN…).</summary>
+    public long RejectedCount => _rejectedCount;
+
+    /// <summary>Sources dont la MAC a été résolue via SendARP sur la carte sélectionnée.</summary>
+    public long ResolvedCount => _resolvedCount;
+
+    /// <summary>Sources sans réponse ARP sur la carte sélectionnée (ignorées).</summary>
+    public long UnresolvedCount => _unresolvedCount;
 
     public void Start(AdapterInfo adapter)
     {
@@ -45,8 +62,13 @@ public sealed class BroadcastListenerService : IDisposable
             return;
         }
         var localIp = adapter.PrimaryIpv4;
-        _interfaceIndex = adapter.InterfaceIndex;
+        _ifIndex = adapter.InterfaceIndex;
+        _ipv4Index = adapter.Ipv4Index;
         _sourceIp = localIp;
+        _acceptedCount = 0;
+        _rejectedCount = 0;
+        _resolvedCount = 0;
+        _unresolvedCount = 0;
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
@@ -123,16 +145,23 @@ public sealed class BroadcastListenerService : IDisposable
                     {
                         continue;
                     }
-                    // Ciblage strict : ne garder que les datagrammes arrivés sur la carte sélectionnée.
-                    if (_interfaceIndex != 0 && result.PacketInformation.Interface != 0
-                        && result.PacketInformation.Interface != _interfaceIndex)
+                    // Ciblage strict : ne garder que les datagrammes arrivés sur la carte
+                    // sélectionnée. On compare aux DEUX index possibles de la carte
+                    // (NET_IFINDEX de GetAdapterIndex et index IPv4 historique : ils
+                    // peuvent différer sur Windows) ; un index 0 = information absente,
+                    // on ne rejette pas dans ce cas (la résolution MAC via SendARP
+                    // depuis l'IP de la carte reste le verrou réel).
+                    var arrival = (uint)result.PacketInformation.Interface;
+                    if (arrival != 0 && arrival != _ifIndex && arrival != _ipv4Index)
                     {
+                        System.Threading.Interlocked.Increment(ref _rejectedCount);
                         continue;
                     }
                     if (result.RemoteEndPoint is IPEndPoint remoteIp
                         && remoteIp.Address.AddressFamily == AddressFamily.InterNetwork
                         && !remoteIp.Address.Equals(localIp))
                     {
+                        System.Threading.Interlocked.Increment(ref _acceptedCount);
                         HandleSource(listenerName, remoteIp.Address);
                     }
                 }
@@ -168,7 +197,12 @@ public sealed class BroadcastListenerService : IDisposable
             var mac = SendArpResolver.TryResolve(sourceIp, _sourceIp);
             if (mac is not null)
             {
+                System.Threading.Interlocked.Increment(ref _resolvedCount);
                 DeviceObservation?.Invoke(SendArpResolver.FormatMac(mac), sourceIp.ToString());
+            }
+            else
+            {
+                System.Threading.Interlocked.Increment(ref _unresolvedCount);
             }
         }
         catch (Exception ex)

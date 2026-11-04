@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Device Finder — détection des équipements RJ45"
+        Icon="Resources/app.ico"
         Height="760" Width="1280" MinHeight="560" MinWidth="960"
         WindowStartupLocation="CenterScreen"
         Loaded="Window_Loaded" Closing="Window_Closing">
@@ -304,11 +305,15 @@
             </TabItem>
         </TabControl>
 
-        <!-- Barre de statut -->
-        <DockPanel Grid.Row="3" Margin="0,10,0,0">
-            <TextBlock x:Name="ApipaStatusText" DockPanel.Dock="Right" Foreground="#888888"
-                       VerticalAlignment="Center"/>
-            <TextBlock x:Name="StatusBar" Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>
-        </DockPanel>
+        <!-- Barre de statut : état permanent de la détection + messages transitoires -->
+        <StackPanel Grid.Row="3" Margin="0,10,0,0">
+            <TextBlock x:Name="CaptureStatusText" Foreground="#444444" TextWrapping="Wrap"
+                       Text="Détection non démarrée."/>
+            <DockPanel>
+                <TextBlock x:Name="ApipaStatusText" DockPanel.Dock="Right" Foreground="#888888"
+                           VerticalAlignment="Center"/>
+                <TextBlock x:Name="StatusBar" Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>
+            </DockPanel>
+        </StackPanel>
     </Grid>
 </Window>

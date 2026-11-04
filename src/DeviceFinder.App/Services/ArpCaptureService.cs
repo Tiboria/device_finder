@@ -13,6 +13,9 @@ public sealed class ArpCaptureService : IDisposable
 {
     private ICaptureDevice? _device;
     private string? _selfMac;
+    private long _framesSeen;
+    private long _framesSkippedLocal;
+    private long _framesReported;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP source du champ sender ARP).</summary>
     public event Action<string, string>? DeviceObservation;
@@ -20,24 +23,46 @@ public sealed class ArpCaptureService : IDisposable
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
 
+    /// <summary>Nom du handle Npcap réellement ouvert (traçabilité, barre de statut).</summary>
+    public string? OpenedDeviceName { get; private set; }
+
+    /// <summary>Nom de handle attendu pour la dernière carte sélectionnée.</summary>
+    public string? ExpectedDeviceName { get; private set; }
+
+    /// <summary>Trames ARP vues au total sur la carte.</summary>
+    public long FramesSeen => _framesSeen;
+
+    /// <summary>Trames écartées (émetteur = machine locale ou champs invalides).</summary>
+    public long FramesSkippedLocal => _framesSkippedLocal;
+
+    /// <summary>Trames rapportées au registre des devices.</summary>
+    public long FramesReported => _framesReported;
+
     public bool Start(AdapterInfo adapter)
     {
         Stop();
         _selfMac = adapter.Mac;
+        _framesSeen = 0;
+        _framesSkippedLocal = 0;
+        _framesReported = 0;
+        OpenedDeviceName = null;
+        // Le nom de device Npcap est du type \\Device\\NPF_{GUID}. NetworkInterface.Id
+        // peut etre fourni avec ou sans accolades selon la source : on compare sur le
+        // GUID nu, insensible a la casse. Un GUID etant unique, aucun risque de
+        // s'attacher a une autre carte (WiFi, virtuelle...).
+        var guid = adapter.Id.Trim().Trim('{', '}');
+        ExpectedDeviceName = "\\Device\\NPF_{" + guid + "}";
         try
         {
-            // Le nom de device Npcap est du type \Device\NPF_{GUID}, où {GUID} est l'Id de la carte.
+            var available = new List<string>();
             foreach (var candidate in CaptureDeviceList.Instance)
             {
                 if (candidate.Name is null)
                 {
                     continue;
                 }
-                // Le nom Npcap doit correspondre exactement à la carte sélectionnée :
-                // jamais de capture sur une autre carte (WiFi, virtuelle…).
-                var exactName = "\\Device\\NPF_" + adapter.Id;
-                if (string.Equals(candidate.Name, exactName, StringComparison.OrdinalIgnoreCase)
-                    || candidate.Name.Contains(adapter.Id, StringComparison.OrdinalIgnoreCase))
+                available.Add(candidate.Name);
+                if (candidate.Name.Contains(guid, StringComparison.OrdinalIgnoreCase))
                 {
                     _device = candidate;
                     break;
@@ -45,11 +70,14 @@ public sealed class ArpCaptureService : IDisposable
             }
             if (_device is null)
             {
-                LastError = $"Aucun handle de capture trouvé pour la carte « {adapter.Name} »";
+                LastError = available.Count == 0
+                    ? $"aucun handle Npcap enumere (Npcap installe ?) - attendu {ExpectedDeviceName} pour [{adapter.Name}]"
+                    : $"handle Npcap introuvable pour [{adapter.Name}] (attendu {ExpectedDeviceName}) ; handles disponibles : {string.Join(", ", available)}";
                 IsRunning = false;
                 return false;
             }
 
+            OpenedDeviceName = _device.Name;
             _device.Open(DeviceModes.Promiscuous);
             _device.Filter = "arp";
             _device.OnPacketArrival += OnPacketArrival;
@@ -60,7 +88,7 @@ public sealed class ArpCaptureService : IDisposable
         }
         catch (Exception ex)
         {
-            LastError = ex.Message;
+            LastError = $"ouverture de {ExpectedDeviceName} echouee : {ex.Message}";
             IsRunning = false;
             Stop();
             return false;
@@ -107,23 +135,28 @@ public sealed class ArpCaptureService : IDisposable
             var raw = args.GetPacket();
             var packet = Packet.ParsePacket(raw.LinkLayerType, raw.Data);
             var arp = packet.Extract<ArpPacket>();
+            System.Threading.Interlocked.Increment(ref _framesSeen);
             if (arp?.SenderHardwareAddress is null)
             {
+                System.Threading.Interlocked.Increment(ref _framesSkippedLocal);
                 return;
             }
             var macBytes = arp.SenderHardwareAddress.GetAddressBytes();
             if (macBytes.Length != 6 || macBytes.All(b => b == 0x00))
             {
+                System.Threading.Interlocked.Increment(ref _framesSkippedLocal);
                 return;
             }
             var mac = SendArpResolver.FormatMac(arp.SenderHardwareAddress);
             if (_selfMac is not null && string.Equals(mac, _selfMac, StringComparison.OrdinalIgnoreCase))
             {
+                System.Threading.Interlocked.Increment(ref _framesSkippedLocal);
                 return;
             }
             var ip = arp.SenderProtocolAddress?.ToString();
             if (string.IsNullOrEmpty(ip))
             {
+                System.Threading.Interlocked.Increment(ref _framesSkippedLocal);
                 return;
             }
             // Règle de parsing (test réel du 04/11/2026) :
@@ -134,6 +167,7 @@ public sealed class ArpCaptureService : IDisposable
             //   c'est-à-dire les champs « sender » de l'en-tête ARP dans les deux cas.
             //   NB : l'IP Y peut être 0.0.0.0 (probe ARP/APIPA) : la MAC est alors
             //   enregistrée sans IP confirmée.
+            System.Threading.Interlocked.Increment(ref _framesReported);
             DeviceObservation?.Invoke(mac, ip);
         }
         catch (Exception ex)

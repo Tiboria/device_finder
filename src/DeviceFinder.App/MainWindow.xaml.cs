@@ -69,7 +69,9 @@ public partial class MainWindow : Window
         _apipaScan.DeviceObservation += OnObservation;
         _aliasService.StatusMessage += msg => Dispatcher.BeginInvoke(() => StatusBar.Text = msg);
 
-        // Rafraîchit l'affichage « Dernière vue » chaque seconde + progression du scan APIPA.
+        // Rafraîchit l'affichage « Dernière vue » chaque seconde + progression du scan APIPA
+        // + état permanent de la détection (carte, capture, compteurs) : un incident muet
+        // ne doit plus être possible sur un outil de terrain.
         _statusClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _statusClock.Tick += (_, _) =>
         {
@@ -77,6 +79,7 @@ public partial class MainWindow : Window
             {
                 device.OnPropertyChangedExternal(nameof(Device.LastSeenText));
             }
+            CaptureStatusText.Text = BuildDetectionStatus();
             ApipaStatusText.Text = _apipaScan.IsRunning
                 ? $"Scan APIPA : {_apipaScan.ProgressPercent} % — {FormatDuration(_apipaScan.Elapsed)}"
                 : "";
@@ -88,18 +91,63 @@ public partial class MainWindow : Window
         _statusClock.Start();
     }
 
+    /// <summary>
+    /// État permanent de la détection, affiché en continu : carte sélectionnée,
+    /// état de la capture ARP (ouverte / échec avec message, handle attendu vs ouvert),
+    /// compteurs de trames vues/rejetées, activité des broadcasts.
+    /// </summary>
+    private string BuildDetectionStatus()
+    {
+        var adapter = _selectedAdapter is null
+            ? "aucune carte sélectionnée"
+            : $"carte « {_selectedAdapter.Name} »";
+
+        string capture;
+        if (!NpcapService.IsInstalled())
+        {
+            capture = "capture ARP : Npcap ABSENT (bouton d'installation dans le bandeau jaune)";
+        }
+        else if (_arpCapture.IsRunning)
+        {
+            capture = $"capture ARP : {_arpCapture.OpenedDeviceName} — " +
+                $"{_arpCapture.FramesSeen} trame(s) vue(s), {_arpCapture.FramesReported} rapportée(s), " +
+                $"{_arpCapture.FramesSkippedLocal} locale(s) ignorée(s)";
+        }
+        else
+        {
+            capture = $"capture ARP : ÉCHEC — {_arpCapture.LastError ?? "démarrée sur aucune carte"}";
+        }
+
+        string broadcasts = _passiveListener.IsRunning
+            ? $"broadcasts : {_passiveListener.AcceptedCount} reçu(s), " +
+              $"{_passiveListener.RejectedCount} rejeté(s) (autre carte), " +
+              $"{_passiveListener.ResolvedCount} résolu(s), {_passiveListener.UnresolvedCount} sans réponse ARP"
+            : "broadcasts : inactifs";
+
+        return $"{adapter} · {capture} · {broadcasts}";
+    }
+
     private void OnObservation(string mac, string ip)
     {
         // Appelé depuis les threads d'écoute : le store est thread-safe,
         // les Device notifient l'UI via INotifyPropertyChanged.
-        // Exclusion de la machine locale (ses trames ARP remontent dans la capture).
-        if (LocalHostFilter.IsLocal(mac, ip))
+        // Toute exception est tracée : elle ne doit pas tuer silencieusement
+        // la boucle d'écoute qui nous a appelés.
+        try
         {
-            return;
+            // Exclusion de la machine locale (ses trames ARP remontent dans la capture).
+            if (LocalHostFilter.IsLocal(mac, ip))
+            {
+                return;
+            }
+            // Fusion par MAC : une seule entrée par MAC normalisée, l'IP confirmée la
+            // plus récente remplace l'ancienne (qui part dans l'historique).
+            _store.Report(mac, ip);
         }
-        // Fusion par MAC : une seule entrée par MAC normalisée, l'IP confirmée la
-        // plus récente remplace l'ancienne (qui part dans l'historique).
-        _store.Report(mac, ip);
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Observation ({mac}, {ip}) ignorée : {ex.Message}");
+        }
     }
 
     private static string FormatDuration(TimeSpan elapsed)
@@ -133,6 +181,15 @@ public partial class MainWindow : Window
         else
         {
             StatusBar.Text = "Aucune carte Ethernet détectée.";
+        }
+
+        // Démarrage déterministe de la détection : LoadAdapters sélectionne la carte
+        // pendant la suppression des événements, et re-sélectionner la même carte ne
+        // déclenche PAS SelectionChanged — RestartDetection doit donc être appelé
+        // explicitement (sinon aucun service ne démarre et la liste reste vide).
+        if (AdapterCombo.SelectedItem is not null)
+        {
+            RestartDetection();
         }
 
         _suppressExternalCheckEvents = true;
@@ -188,6 +245,10 @@ public partial class MainWindow : Window
     {
         LoadAdapters();
         UpdateNpcapBanner();
+        if (AdapterCombo.SelectedItem is not null)
+        {
+            RestartDetection();
+        }
         StatusBar.Text = "Liste des cartes rafraîchie.";
     }
 

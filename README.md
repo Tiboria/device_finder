@@ -91,6 +91,23 @@ jamais un prérequis.
     8080, 8081, 8443), persistés par MAC, aperçu de l'URL dans le panneau ;
   - panneau de détail : MAC, constructeur, IP actuelle, mode, état, première/
     dernière vue, IP alias posée pour ce device, historique des IP vues.
+- **Correctif régression étape 3 (détection muette sur banc à une seule carte)** :
+  - cause : la carte était sélectionnée pendant la suppression des événements,
+    et re-sélectionner la même carte ne déclenche pas `SelectionChanged` —
+    `RestartDetection` n'était jamais appelé au démarrage, aucun service
+    d'écoute ne tournait. Il est désormais appelé explicitement au chargement
+    et au rafraîchissement des cartes ;
+  - match du handle Npcap sur le GUID nu (avec ou sans accolades, casse
+    ignorée), avec liste des handles disponibles dans le message d'erreur ;
+  - filtre d'arrivée des broadcasts : comparaison aux DEUX index de la carte
+    (NET_IFINDEX via `GetAdapterIndex` P/Invoke et index IPv4 historique, qui
+    peuvent différer) — plus de rejet systémique des datagrammes ;
+  - observabilité permanente (ligne dédiée dans la barre de statut) : carte
+    sélectionnée, état de la capture ARP (handle ouvert vs attendu, échec avec
+    message, Npcap absent), compteur de trames vues/rejetées, activité des
+    broadcasts (reçus/rejetés/résolus). Un incident muet n'est plus possible.
+- Icône applicative : `app.ico` embarquée (icône de l'exécutable via
+  `<ApplicationIcon>` et icône de la fenêtre principale).
 - Étape 4 : mini-serveur DHCP optionnel.
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
