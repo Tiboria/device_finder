@@ -765,7 +765,7 @@ public sealed class DhcpServerService : IDisposable
         reply[236] = 0x63;
         reply[237] = 0x82;
         reply[238] = 0x53;
-        reply[239] = 0x99;
+        reply[239] = 0x63;
 
         var options = new List<byte>();
         AppendOption(options, 53, messageType);
@@ -860,9 +860,9 @@ public sealed class DhcpServerService : IDisposable
             reason = $"pas une requête BOOTP/Ethernet : op={data[0]}, htype={data[1]}, hlen={data[2]}";
             return null;
         }
-        if (data[236] != 0x63 || data[237] != 0x82 || data[238] != 0x53 || data[239] != 0x99)
+        if (data[236] != 0x63 || data[237] != 0x82 || data[238] != 0x53 || data[239] != 0x63)
         {
-            reason = $"cookie DHCP absent : octets 236-239 = {data[236]:X2} {data[237]:X2} {data[238]:X2} {data[239]:X2} (63 82 53 99 attendus)";
+            reason = $"cookie DHCP absent : octets 236-239 = {data[236]:X2} {data[237]:X2} {data[238]:X2} {data[239]:X2} (63 82 53 63 attendus)";
             return null;
         }
         var mac = string.Join(":", Enumerable.Range(0, 6).Select(i => data[28 + i].ToString("X2")));
