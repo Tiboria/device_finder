@@ -133,9 +133,11 @@ public partial class MainWindow : Window
             : "broadcasts : inactifs";
 
         string dhcp = _dhcpServer.IsRunning
-            ? $"serveur DHCP : ACTIF ({_dhcpServer.BoundLeases} bail/baux attribué(s), " +
-              $"{_dhcpServer.OffersSent} offer(s), {_dhcpServer.AcksSent} ack(s), " +
-              $"{_dhcpServer.RejectedOtherAdapter} rejeté(s) autre carte, {_dhcpServer.IgnoredOtherServer} autre serveur)"
+            ? $"serveur DHCP : ACTIF (port 67, 0.0.0.0) — DISCOVER reçus {_dhcpServer.DiscoversSeen}, " +
+              $"OFFER émis {_dhcpServer.OffersSent}, REQUEST reçus {_dhcpServer.RequestsSeen}, " +
+              $"ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
+              $"datagrammes rejetés (autre carte) {_dhcpServer.RejectedOtherAdapter}, " +
+              $"pour un autre serveur {_dhcpServer.IgnoredOtherServer}, baux attribués {_dhcpServer.BoundLeases}"
             : "serveur DHCP : inactif";
 
         return $"{adapter} · {capture} · {broadcasts} · {dhcp}";
@@ -613,10 +615,32 @@ public partial class MainWindow : Window
                     return;
             }
 
+            // Pare-feu : sans règle « UDP 67 entrant », le pare-feu Windows jette les
+            // DHCPDISCOVER silencieusement (bind réussi, aucune trame reçue). La règle
+            // est vérifiée/recréée pour le chemin courant de l'exécutable — plus
+            // d'échec muet, l'état est explicitement guidé dans la barre de statut.
+            var firewall = await Task.Run(() =>
+            {
+                try
+                {
+                    return DhcpServerService.EnsureInboundUdp67Rule();
+                }
+                catch (Exception ex)
+                {
+                    return new DhcpServerService.FirewallRuleResult(false,
+                        $"vérification pare-feu impossible ({ex.Message}). Créez la règle manuellement " +
+                        "(invite admin) : netsh advfirewall firewall add rule name=\"Device Finder DHCP\" " +
+                        "dir=in action=allow protocol=UDP localport=67");
+                }
+            });
+
             if (_dhcpServer.Start(adapter, serverIp, poolStart, poolEnd))
             {
+                string fwNote = firewall.Ok
+                    ? firewall.Message
+                    : $"ATTENTION PARE-FEU : {firewall.Message}";
                 StatusBar.Text = $"Serveur DHCP actif sur « {adapter.Name} » — pool {poolStart} – {poolEnd}, " +
-                    $"passerelle {serverIp}. Branchez l'équipement : il reçoit son IP et apparaît dans la liste.";
+                    $"passerelle {serverIp}. {fwNote}";
             }
             else
             {

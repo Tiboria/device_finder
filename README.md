@@ -117,8 +117,9 @@ jamais un prérequis.
     alias marqué (même robustesse que les alias de device : SendARP, vérification
     DAD, confirmation en cas de conflit de sous-réseau avec une autre carte active) ;
   - le serveur (UDP 67) ne répond **qu'aux DHCPDISCOVER arrivés sur la carte
-    sélectionnée** (socket lié à l'IP du serveur + filtre IP_PKTINFO sur l'index de
-    la carte d'arrivée, comme l'écoute des broadcasts) ; les réponses (OFFER/ACK/NAK)
+    sélectionnée** : le socket écoute sur 0.0.0.0:67 et le ciblage repose sur le
+    filtre IP_PKTINFO de l'index de la carte d'arrivée (compteur de rejets
+    visible) ; les réponses (OFFER/ACK/NAK)
     partent en broadcast dirigé vers le /24 du pool : elles sortent forcément par
     la carte qui porte le sous-réseau, jamais par la route par défaut (WiFi/VPN) ;
   - transaction DHCP complète : OFFER (honore l'IP demandée si elle est libre),
@@ -135,7 +136,27 @@ jamais un prérequis.
     résidus au démarrage et le bouton « Restaurer la config réseau » (qui affiche
     aussi l'état DHCP on/off) la couvrent ;
   - liste des baux en temps réel (MAC, IP, Offerte/Attribuée, expiration) et
-    compteurs permanents dans la barre de statut.
+    compteurs permanents dans la barre de statut ;
+  - **correctif « serveur sourd » (banc, device Linux nmcli en DHCP)** :
+    - cause prouvée : le socket était lié à l'IP unicast de la carte — sur
+      Windows, un bind unicast ne reçoit pas les broadcasts limités
+      (0.0.0.0:68 > 255.255.255.255:67), donc aucun DISCOVER n'atteignait le
+      filtre IP_PKTINFO (« broadcast : 0 reçu, 0 rejeté ») ;
+    - le socket écoute désormais sur 0.0.0.0:67, bind **exclusif** (sans
+      SO_REUSEADDR) : si un autre serveur DHCP accapare le port 67 (service DHCP
+      Windows, partage de connexion/ICS), l'échec est explicite dans la barre de
+      statut au lieu d'une concurrence silencieuse ;
+    - pare-feu : à chaque activation, la règle inbound « UDP 67 » de
+      l'application est recréée (delete puis add, chemin d'exécutable courant —
+      déterminant pour l'usage portable — tous profils dont « Réseau public ») et
+      l'état est guidé dans la barre de statut si la création échoue ;
+    - bug intercepté à la relecture : le balayage du pool utilisait
+      `new IPAddress(uint)`, constructeur qui inverse les octets par rapport à
+      l'ordre réseau (0xC0A8A80A → 10.168.168.192) — corrigé par itération
+      sur la partie hôte en octets ;
+    - compteurs DHCP permanents dans la barre de statut : DISCOVER reçus,
+      OFFER émis, REQUEST reçus, ACK/NAK, datagrammes rejetés (autre carte,
+      doit bouger hors banc), baux attribués.
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
 ## Architecture

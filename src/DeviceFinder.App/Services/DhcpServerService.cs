@@ -18,14 +18,17 @@ public sealed record DhcpLeaseView(string Mac, string Ip, string State, string E
 
 /// <summary>
 /// Mini-serveur DHCP intégré (option activable/désactivable, désactivé par défaut).
-/// Répond UNIQUEMENT aux DHCPDISCOVER arrivant sur la carte Ethernet sélectionnée :
-/// le socket est lié à l'IP du serveur sur cette carte (posée en alias par l'app,
-/// tracée avec le marqueur <see cref="AliasIpService.DhcpMarkerMac"/> et donc
-/// nettoyée comme toute IP alias) et chaque datagramme est filtré par IP_PKTINFO
-/// sur l'index de la carte d'arrivée. Le pool /24 est configurable ; la passerelle
-/// attribuée est l'IP du PC dans ce même /24. La transaction DHCP (OFFER puis ACK)
-/// révèle directement la MAC du client et l'IP attribuée : le couple est remonté
-/// via <see cref="DeviceObservation"/> pour nourrir la liste des devices.
+/// Le socket écoute sur UDP 67 de toutes les adresses (0.0.0.0) — sur Windows, un
+/// socket lié à une IP unicast ne reçoit PAS les broadcasts limités
+/// (255.255.255.255:67) dans lesquels partent les DHCPDISCOVER — et chaque
+/// datagramme est filtré par IP_PKTINFO sur l'index de la carte d'arrivée :
+/// le serveur ne répond qu'aux DISCOVER arrivés sur la carte Ethernet sélectionnée.
+/// L'IP du PC sur le /24 du pool (posée en alias par l'app, tracée avec le marqueur
+/// <see cref="AliasIpService.DhcpMarkerMac"/> et donc nettoyée comme toute IP alias)
+/// sert d'adresse source des réponses, de passerelle et de « server identifier ».
+/// Le pool /24 est configurable. La transaction DHCP (OFFER puis ACK) révèle
+/// directement la MAC du client et l'IP attribuée : le couple est remonté via
+/// <see cref="DeviceObservation"/> pour nourrir la liste des devices.
 /// Les réponses sont envoyées en broadcast dirigé vers le /24 du pool
 /// (ex. 192.168.99.255) : le datagramme sort ainsi forcément par la carte qui
 /// porte le sous-réseau, jamais par la route par défaut (WiFi, VPN…).
@@ -141,14 +144,27 @@ public sealed class DhcpServerService : IDisposable
         try
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            // Pas de SO_REUSEADDR : le port 67 doit être exclusif. Si un autre
+            // serveur DHCP l'accapare (service DHCP Windows, partage de connexion
+            // /ICS), le bind échoue et l'utilisateur est prévenu au lieu que les
+            // deux serveurs répondent en concurrence.
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Broadcast, true);
             socket.SetSocketOption(SocketOptionLevel.IP, IpPktInfo, true);
-            socket.Bind(new IPEndPoint(serverIp, DhcpServerPort));
+            // Bind sur 0.0.0.0 : sur Windows, un socket lié à une IP unicast ne
+            // reçoit PAS les broadcasts limités (255.255.255.255:67) des DHCPDISCOVER.
+            // Le ciblage de la carte repose sur le filtre IP_PKTINFO (voir la boucle
+            // de réception), pas sur le bind.
+            socket.Bind(new IPEndPoint(IPAddress.Any, DhcpServerPort));
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            LastError = $"port {DhcpServerPort} déjà occupé par un autre serveur DHCP " +
+                "(service DHCP Windows, partage de connexion/ICS…) — désactivez-le pour utiliser le serveur intégré.";
+            return false;
         }
         catch (Exception ex)
         {
-            LastError = $"port {DhcpServerPort} indisponible sur {serverIp} ({ex.Message}) — " +
+            LastError = $"port {DhcpServerPort} indisponible ({ex.Message}) — " +
                 "un autre serveur DHCP (partage de connexion Windows, box…) est-il déjà actif ?";
             return false;
         }
@@ -201,6 +217,70 @@ public sealed class DhcpServerService : IDisposable
     }
 
     public void Dispose() => Stop();
+
+    // ---------------------------------------------------------------- Pare-feu (UDP 67 entrant)
+
+    public sealed record FirewallRuleResult(bool Ok, string Message);
+
+    private const string FirewallRuleName = "Device Finder — DHCP entrant UDP 67";
+
+    /// <summary>
+    /// Garantit la règle pare-feu autorisant l'UDP 67 entrant pour CET exécutable :
+    /// sans elle, le pare-feu Windows jette les DHCPDISCOVER silencieusement (le bind
+    /// réussit, aucune trame n'arrive jamais — échec muet). La règle est recréée à
+    /// chaque activation (delete puis add) pour suivre le chemin courant de
+    /// l'exécutable (usage portable sur clé USB) ; le profil « any » couvre le cas
+    /// du banc direct classé « Réseau public ». Retourne un message de guidance avec
+    /// la commande manuelle si la création est impossible.
+    /// </summary>
+    public static FirewallRuleResult EnsureInboundUdp67Rule()
+    {
+        // Retire l'éventuelle règle d'une session précédente (chemin d'exécutable
+        // périmé) : l'ajout ci-dessous la recrée à l'identique, sans accumulation.
+        RunNetsh($"advfirewall firewall delete rule name=\"{FirewallRuleName}\"");
+
+        var program = Environment.ProcessPath;
+        var add = "advfirewall firewall add rule " +
+            $"name=\"{FirewallRuleName}\" dir=in action=allow protocol=UDP localport=67 profile=any";
+        if (!string.IsNullOrEmpty(program))
+        {
+            add += $" program=\"{program}\"";
+        }
+        var (code, output) = RunNetsh(add);
+        if (code == 0)
+        {
+            return new FirewallRuleResult(true,
+                "Pare-feu : règle « UDP 67 entrant » en place pour l'application.");
+        }
+        return new FirewallRuleResult(false,
+            $"règle pare-feu UDP 67 impossible à créer ({TrimOutput(output)}). " +
+            $"Créez-la manuellement (invite admin) : netsh advfirewall firewall add rule " +
+            "name=\"Device Finder DHCP\" dir=in action=allow protocol=UDP localport=67");
+    }
+
+    private static (int ExitCode, string Output) RunNetsh(string arguments)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "netsh",
+            Arguments = arguments,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Impossible de lancer netsh.");
+        string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        process.WaitForExit(15_000);
+        return (process.ExitCode, output);
+    }
+
+    private static string TrimOutput(string output)
+    {
+        var text = output.Replace("\r", "").Replace("\n", " ").Trim();
+        return text.Length > 300 ? text[..300] : text;
+    }
 
     /// <summary>Baux actifs, triés par IP (purge des expirés).</summary>
     public IReadOnlyList<DhcpLeaseView> GetLeaseViews()
@@ -260,12 +340,11 @@ public sealed class DhcpServerService : IDisposable
             error = $"L'IP du PC ({serverIp}) doit être en dehors du pool {start} – {end}.";
             return false;
         }
-        for (uint ip = su; ip <= eu; ip++)
+        foreach (var poolIp in PoolAddresses(start, end))
         {
-            var text = new IPAddress(ip).ToString();
-            if (LocalHostFilter.IsLocalIp(text))
+            if (LocalHostFilter.IsLocalIp(poolIp.ToString()))
             {
-                error = $"{text} est une adresse du PC local : le pool ne doit pas la contenir.";
+                error = $"{poolIp} est une adresse du PC local : le pool ne doit pas la contenir.";
                 return false;
             }
         }
@@ -458,18 +537,11 @@ public sealed class DhcpServerService : IDisposable
         }
 
         // Sinon : balayer le pool et prendre la première adresse réellement libre.
-        uint su = NetworkAdapterService.ToUint(_poolStart!);
-        uint eu = NetworkAdapterService.ToUint(_poolEnd!);
-        for (uint u = su; u <= eu; u++)
+        foreach (var ip in PoolAddresses(_poolStart!, _poolEnd!))
         {
-            var ip = new IPAddress(u);
-            lock (_gate)
+            if (IsLeased(ip))
             {
-                PurgeExpiredUnsafe();
-                if (IsLeasedUnsafe(ip))
-                {
-                    continue;
-                }
+                continue;
             }
             if (!IsFreeOnLink(ip))
             {
@@ -479,6 +551,26 @@ public sealed class DhcpServerService : IDisposable
             return ip;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Adresses du pool dans l'ordre (début → fin) : la validation garantit un même
+    /// /24, seul le dernier octet varie. NB : ne pas utiliser new IPAddress(uint) —
+    /// ce constructeur interprète la valeur avec des octets inversés par rapport à
+    /// l'ordre réseau.
+    /// </summary>
+    private static IEnumerable<IPAddress> PoolAddresses(IPAddress start, IPAddress end)
+    {
+        var p = start.GetAddressBytes();
+        byte lastHost = end.GetAddressBytes()[3];
+        for (byte host = p[3]; ; host++)
+        {
+            yield return new IPAddress(new byte[] { p[0], p[1], p[2], host });
+            if (host == lastHost)
+            {
+                yield break;
+            }
+        }
     }
 
     private bool IsLeased(IPAddress ip)
