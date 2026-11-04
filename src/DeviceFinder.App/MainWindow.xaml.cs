@@ -132,17 +132,23 @@ public partial class MainWindow : Window
               $"{_passiveListener.ResolvedCount} résolu(s), {_passiveListener.UnresolvedCount} sans réponse ARP"
             : "broadcasts : inactifs";
 
+        // Segment DHCP complet, jamais tronqué : chaque comptable de la chaîne
+        // réception → parse → tri → OFFER doit être visible (exigence : aucun
+        // chemin muet). Ligne dédiée, la barre de statut passe sur deux lignes.
         string dhcp = _dhcpServer.IsRunning
             ? $"serveur DHCP : ACTIF (port 67) — datagrammes reçus {_dhcpServer.DatagramsSeen}, " +
               $"DISCOVER reçus {_dhcpServer.DiscoversSeen}, OFFER émis {_dhcpServer.OffersSent}, " +
+              $"OFFER non confirmées {_dhcpServer.UnconfirmedOffers}, " +
               $"REQUEST reçus {_dhcpServer.RequestsSeen}, ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
-              $"baux attribués {_dhcpServer.BoundLeases}" +
-              (_dhcpServer.ReceiveErrors > 0
-                  ? $" — ERREURS de réception {_dhcpServer.ReceiveErrors} ({_dhcpServer.LastReceiveError})"
-                  : "")
+              $"autre serveur {_dhcpServer.IgnoredOtherServer}, " +
+              $"non-DHCP ignorés {_dhcpServer.NonDhcp}, types non traités {_dhcpServer.UnknownMessageType}, " +
+              $"MAC locale rejetée {_dhcpServer.RejectedLocalMac}, relais rejetés {_dhcpServer.RejectedRelay}, " +
+              $"RELEASE/DECLINE {_dhcpServer.ReleasedOrDeclined}, " +
+              $"baux attribués {_dhcpServer.BoundLeases}, erreurs {_dhcpServer.ReceiveErrors}" +
+              (_dhcpServer.ReceiveErrors > 0 ? $" ({_dhcpServer.LastReceiveError})" : "")
             : "serveur DHCP : inactif";
 
-        return $"{adapter} · {capture} · {broadcasts} · {dhcp}";
+        return $"{adapter} · {capture} · {broadcasts}\n{dhcp}";
     }
 
     private void OnObservation(string mac, string ip, AddressingMode? forcedMode = null)

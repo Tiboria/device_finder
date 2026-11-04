@@ -177,7 +177,32 @@ jamais un prérequis.
       n'existe que sur la carte sélectionnée, une transaction venue d'une
       autre carte ne peut pas aboutir ;
     - audit : bind et réception partagent le même objet socket (instance
-      unique tracée dans le code).
+      unique tracée dans le code) ;
+  - **correctif « DISCOVER non reconnus » (ter, banc nmcli : réceptions 16+,
+    DISCOVER 0, OFFER 0, zéro erreur)** :
+    - audit complet du chemin réception → parse → tri → OFFER : quatre sorties
+      muettes identifiées (parse rejeté, type non traité, MAC locale, relais) —
+      toutes désormais comptées et affichées en barre de statut ;
+    - compteur « DISCOVER reçus » déplacé AVANT tout filtre : il reflète la
+      réception (séquence d'acceptation : datagrammes → DISCOVER → OFFER →
+      REQUEST → ACK sans trou) ;
+    - parse BOOTP/DHCP durci : il ne lève jamais (aucune exception possible
+      pour un datagramme malformé — indices bornés par la vérification de
+      longueur), et tout rejet est classé par motif (trop court / pas BOOTP /
+      cookie absent / chaddr nulle) avec diagnostic hex en barre de statut :
+      en-tête + zone cookie/options à l'octet 236 ;
+    - nouvelles sorties comptées : OFFER non confirmées (expiration — signature
+      d'un client hors carte), RELEASE/DECLINE sans bail, type non traité
+      (avec le motif, option 53 introuvable ou type non géré) ;
+    - segment DHCP complet en barre de statut, jamais tronqué (deuxième ligne
+      dédiée, 13 compteurs) ;
+    - le pattern C# `is not ((byte)1 or 3 or 4 or 7)` a été testé
+      empiriquement : sain (DISCOVER passe, INFORM sort) ;
+    - filtre d'arrivée par IP locale : confirmé ABSENT du chemin DHCP (aucun
+      rejet « autre carte » possible au niveau applicatif) — le ciblage reste
+      le scoping des réponses + la signature « OFFER non confirmées » pour un
+      client venu d'une autre carte (jamais confirmé, jamais configuré, bail
+      libéré après 60 s, aucune interférence avec le DHCP du réseau d'origine).
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
 ## Architecture

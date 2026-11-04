@@ -88,6 +88,12 @@ public sealed class DhcpServerService : IDisposable
     private long _datagramsSeen;
     private long _receiveErrors;
     private long _ignoredOtherServer;
+    private long _nonDhcp;
+    private long _unknownType;
+    private long _rejectedLocalMac;
+    private long _rejectedRelay;
+    private long _unconfirmedOffers;
+    private long _releasedOrDeclined;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP attribuée) — levée à l'OFFER puis à l'ACK.</summary>
     public event Action<string, string>? DeviceObservation;
@@ -116,6 +122,25 @@ public sealed class DhcpServerService : IDisposable
     public long ReceiveErrors => Interlocked.Read(ref _receiveErrors);
     public string? LastReceiveError { get; private set; }
     public long IgnoredOtherServer => Interlocked.Read(ref _ignoredOtherServer);
+    /// <summary>Datagrammes rejetés au parse (trop courts, pas BOOTP, cookie absent…) — jamais silencieux : diagnostic hex conservé.</summary>
+    public long NonDhcp => Interlocked.Read(ref _nonDhcp);
+    /// <summary>Dernier diagnostic d'un datagramme non reconnu (longueur + premiers octets en hex).</summary>
+    public string? LastIgnoredDiagnostic { get; private set; }
+    /// <summary>Messages DHCP valides mais non traités (INFORM, etc.).</summary>
+    public long UnknownMessageType => Interlocked.Read(ref _unknownType);
+    /// <summary>Datagrammes rejetés : MAC de la machine locale.</summary>
+    public long RejectedLocalMac => Interlocked.Read(ref _rejectedLocalMac);
+    /// <summary>Datagrammes rejetés : client derrière un relais (giaddr non nul).</summary>
+    public long RejectedRelay => Interlocked.Read(ref _rejectedRelay);
+    /// <summary>
+    /// OFFER envoyées jamais confirmées par un REQUEST (expirées) : c'est la signature
+    /// mesurable d'un DISCOVER venu d'une autre carte (WiFi) — l'OFFER, émise en
+    /// broadcast dirigé du /24 du pool, ne quitte pas la carte sélectionnée, le client
+    /// hors carte ne la voit pas et ne peut pas confirmer.
+    /// </summary>
+    public long UnconfirmedOffers => Interlocked.Read(ref _unconfirmedOffers);
+    /// <summary>RELEASE/DECLINE reçus (avec ou sans bail correspondant).</summary>
+    public long ReleasedOrDeclined => Interlocked.Read(ref _releasedOrDeclined);
 
     /// <summary>Bails actuellement actifs (OFFER non confirmée exclue après purge).</summary>
     public int BoundLeases
@@ -213,6 +238,11 @@ public sealed class DhcpServerService : IDisposable
         lock (_gate)
         {
             hadLeases = _leases.Count > 0;
+            foreach (var lease in _leases.Values.Where(l => l.State == DhcpLeaseState.Offered))
+            {
+                // OFFER en attente à l'arrêt du serveur : jamais confirmées — comptées.
+                Interlocked.Increment(ref _unconfirmedOffers);
+            }
             _leases.Clear();
         }
         if (hadLeases)
@@ -422,26 +452,73 @@ public sealed class DhcpServerService : IDisposable
         }, token);
     }
 
+    /// <summary>
+    /// Tri d'un datagramme reçu sur le port 67. Chaque sortie est comptée et visible :
+    /// aucun chemin muet entre la réception brute et l'OFFER. Les compteurs DISCOVER/
+    /// REQUEST s'incrémentent dès l'identification du type, AVANT les filtres, pour
+    /// que la séquence de l'acceptation (datagrammes → DISCOVER → OFFER → REQUEST →
+    /// ACK) soit lisible sans trou quel que soit le rejet ensuite appliqué.
+    /// Nota : aucun filtre d'arrivée par IP locale ou index de carte n'existe ici —
+    /// le ciblage de la carte sélectionnée repose sur le scoping des réponses (cf.
+    /// doc de la classe) ; l'absence de confirmation comptée par UnconfirmedOffers
+    /// est la signature d'un client hors carte.
+    /// </summary>
     private void HandleDatagram(byte[] data)
     {
-        var packet = TryParse(data);
-        if (packet is null || packet.MessageType is not ((byte)1 or 3 or 4 or 7))
+        var packet = TryParse(data, out var reason);
+        if (packet is null)
         {
+            Interlocked.Increment(ref _nonDhcp);
+            var diag = $"{reason} — diag : {FirstBytesHex(data)}";
+            LastIgnoredDiagnostic = diag;
+            StatusMessage?.Invoke($"DHCP : datagramme non-DHCP ignoré (n° {_nonDhcp}) : {diag}");
             return;
         }
-        // Jamais le PC lui-même, jamais un client derrière un relais (liaison directe).
-        if (LocalHostFilter.IsLocalMac(packet.Mac) || !packet.RelayAddress.Equals(IPAddress.Any))
+
+        // Comptage par type AVANT tout filtre : « DISCOVER reçus » doit refléter
+        // la réception, indépendamment des rejets qui suivent.
+        switch (packet.MessageType)
         {
+            case 1:
+                Interlocked.Increment(ref _discoversSeen);
+                break;
+            case 3:
+                Interlocked.Increment(ref _requestsSeen);
+                break;
+        }
+
+        if (packet.MessageType is not ((byte)1 or 3 or 4 or 7))
+        {
+            Interlocked.Increment(ref _unknownType);
+            // Type 0 = option 53 introuvable : le cookie est là mais la zone
+            // options n'a pas livré le type — le diagnostic hex tranche sur le banc.
+            string hint = packet.MessageType == 0
+                ? "option 53 introuvable dans les options"
+                : "seuls DISCOVER/REQUEST/DECLINE/RELEASE sont traités";
+            StatusMessage?.Invoke(
+                $"DHCP : message de type {packet.MessageType} non traité — {hint}. Diag : {FirstBytesHex(data)}");
             return;
         }
+        if (!packet.RelayAddress.Equals(IPAddress.Any))
+        {
+            // Câble direct uniquement : jamais de client derrière un relais DHCP.
+            Interlocked.Increment(ref _rejectedRelay);
+            StatusMessage?.Invoke(
+                $"DHCP : requête de {packet.Mac} rejetée (derrière un relais, giaddr={packet.RelayAddress}) — liaison directe uniquement.");
+            return;
+        }
+        if (LocalHostFilter.IsLocalMac(packet.Mac))
+        {
+            Interlocked.Increment(ref _rejectedLocalMac);
+            return;
+        }
+
         switch (packet.MessageType)
         {
             case 1: // DHCPDISCOVER
-                Interlocked.Increment(ref _discoversSeen);
                 HandleDiscover(packet);
                 break;
             case 3: // DHCPREQUEST
-                Interlocked.Increment(ref _requestsSeen);
                 HandleRequest(packet);
                 break;
             case 4: // DHCPDECLINE : le client a détecté un conflit sur l'offre
@@ -518,6 +595,7 @@ public sealed class DhcpServerService : IDisposable
 
     private void HandleReleaseLike(DhcpPacket packet, string kind)
     {
+        Interlocked.Increment(ref _releasedOrDeclined);
         bool removed;
         lock (_gate)
         {
@@ -528,6 +606,10 @@ public sealed class DhcpServerService : IDisposable
         {
             StatusMessage?.Invoke($"DHCP : {kind} de {packet.Mac} — bail libéré.");
             LeasesChanged?.Invoke();
+        }
+        else
+        {
+            StatusMessage?.Invoke($"DHCP : {kind} de {packet.Mac} reçu sans bail correspondant — ignoré (compté).");
         }
     }
 
@@ -646,6 +728,12 @@ public sealed class DhcpServerService : IDisposable
         var expired = _leases.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key).ToList();
         foreach (var mac in expired)
         {
+            // Une OFFER jamais confirmée est la signature mesurable d'un client
+            // qu la transaction n'a jamais pu atteindre (hors carte) — comptée.
+            if (_leases[mac].State == DhcpLeaseState.Offered)
+            {
+                Interlocked.Increment(ref _unconfirmedOffers);
+            }
             _leases.Remove(mac);
         }
     }
@@ -731,26 +819,56 @@ public sealed class DhcpServerService : IDisposable
         return bytes;
     }
 
+    /// <summary>
+    /// Diagnostic d'un datagramme non reconnu : longueur, 32 premiers octets
+    /// (op/htype/hlen/xid/ciaddr… chaddr) et la zone cookie+options à partir de
+    /// l'offset 236 — c'est là que se jouent la validation et le tri.
+    /// </summary>
+    private static string FirstBytesHex(byte[] data)
+    {
+        int head = Math.Min(32, data.Length);
+        var sb = new System.Text.StringBuilder();
+        sb.Append(data.Length).Append(" octets : tête=")
+          .Append(BitConverter.ToString(data, 0, head));
+        if (data.Length > 236)
+        {
+            sb.Append(" · cookie/options(236+)=")
+              .Append(BitConverter.ToString(data, 236, Math.Min(24, data.Length - 236)));
+        }
+        return sb.ToString();
+    }
+
     // ---------------------------------------------------------------- Analyse des paquets
 
-    private static DhcpPacket? TryParse(byte[] data)
+    /// <summary>
+    /// Parse un datagramme BOOTP/DHCP (op=1, htype=1, hlen=6, cookie 0x63825363 à
+    /// l'offset 236, options à partir de 240). Ne lève JAMAIS : tout datagramme
+    /// malformé est rejeté proprement avec un motif (<paramref name="reason"/>)
+    /// que HandleDatagram compte et affiche.
+    /// </summary>
+    private static DhcpPacket? TryParse(byte[] data, out string? reason)
     {
+        reason = null;
         if (data.Length < 240)
         {
+            reason = $"BOOTP trop court : {data.Length} octets reçus, 240 minimum";
             return null;
         }
-        // Paquet BOOTREQUEST IPv4/Ethernet avec cookie DHCP uniquement.
+        // Paquet BOOTREQUEST IPv4/Ethernet uniquement.
         if (data[0] != 1 || data[1] != 1 || data[2] != 6)
         {
+            reason = $"pas une requête BOOTP/Ethernet : op={data[0]}, htype={data[1]}, hlen={data[2]}";
             return null;
         }
         if (data[236] != 0x63 || data[237] != 0x82 || data[238] != 0x53 || data[239] != 0x99)
         {
+            reason = $"cookie DHCP absent : octets 236-239 = {data[236]:X2} {data[237]:X2} {data[238]:X2} {data[239]:X2} (63 82 53 99 attendus)";
             return null;
         }
         var mac = string.Join(":", Enumerable.Range(0, 6).Select(i => data[28 + i].ToString("X2")));
         if (mac == "00:00:00:00:00:00")
         {
+            reason = "chaddr nulle";
             return null;
         }
         var packet = new DhcpPacket
@@ -800,6 +918,7 @@ public sealed class DhcpServerService : IDisposable
             }
             i += 2 + length;
         }
+        reason = null;
         return packet;
     }
 }
