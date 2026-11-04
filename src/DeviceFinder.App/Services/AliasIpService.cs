@@ -4,13 +4,22 @@ using System.Net.NetworkInformation;
 
 namespace DeviceFinder.App.Services;
 
+/// <summary>Résultat de la garantie d'un alias sur un sous-réseau.</summary>
+/// <param name="Ok">Un alias est disponible dans le /24 (posé ou déjà existant).</param>
+/// <param name="Cancelled">L'utilisateur a refusé de continuer (conflit de sous-réseau).</param>
+/// <param name="AliasIp">L'adresse alias, si Ok.</param>
+/// <param name="Message">Message d'état ou d'erreur.</param>
+public sealed record AliasEnsureResult(bool Ok, bool Cancelled, string? AliasIp, string? Message);
+
 /// <summary>
 /// Gestion des IP alias posées par l'application sur la carte Ethernet sélectionnée :
-/// ajout via netsh (store=active : jamais persistant), traçabilité dans les paramètres,
-/// suppression. Aucune autre carte n'est jamais modifiée.
+/// ajout via netsh (store=active : jamais persistant) avec vérification que l'adresse
+/// est bien active après pose (conflit détecté par Windows => retrait et candidat suivant),
+/// traçabilité dans les paramètres, suppression. Aucune autre carte n'est modifiée.
 /// </summary>
 public sealed class AliasIpService
 {
+    private const int MaxAliasAttempts = 5;
     private readonly AppSettings _settings;
     private readonly object _gate = new();
 
@@ -22,10 +31,11 @@ public sealed class AliasIpService
     public event Action<string>? StatusMessage;
 
     /// <summary>
-    /// Trouve la première adresse libre du /24 du device en partant de .100.
-    /// « Libre » = personne ne répond à un SendARP sur cette adresse, et ce n'est pas l'IP du device.
+    /// Trouve la première adresse libre du /24 de deviceIp en partant de .100.
+    /// « Libre » = personne ne répond à un SendARP sur cette adresse, ce n'est pas
+    /// l'IP du device, pas une IP locale du PC et pas un candidat déjà essayé.
     /// </summary>
-    public static string? FindFreeAliasIp(string deviceIp, IPAddress? sourceIp = null)
+    public static string? FindFreeAliasIp(string deviceIp, IPAddress? sourceIp = null, ISet<string>? exclude = null)
     {
         if (!IPAddress.TryParse(deviceIp, out var device))
         {
@@ -36,21 +46,105 @@ public sealed class AliasIpService
         {
             bytes[3] = (byte)host;
             var candidate = new IPAddress(bytes);
+            var text = candidate.ToString();
             if (candidate.Equals(device))
+            {
+                continue;
+            }
+            if (exclude is not null && exclude.Contains(text))
+            {
+                continue;
+            }
+            if (LocalHostFilter.IsLocalIp(text))
             {
                 continue;
             }
             var resident = SendArpResolver.TryResolve(candidate, sourceIp);
             if (resident is null)
             {
-                return candidate.ToString();
+                return text;
             }
         }
         return null;
     }
 
-    /// <summary>Ajoute une IP alias (store=active) sur la carte sélectionnée et la trace dans les paramètres.</summary>
-    public bool AddAlias(AdapterInfo adapter, string aliasIp, string? deviceMac = null)
+    /// <summary>Alias déjà posé (tracé) dans le /24 de l'IP donnée, ou null.</summary>
+    public AliasRecord? FindExistingAliasInSubnet(string targetIp)
+    {
+        if (!IPAddress.TryParse(targetIp, out var target))
+        {
+            return null;
+        }
+        var targetNet = NetworkAdapterService.ToUint(target) & NetworkAdapterService.MaskFromPrefix(24);
+        lock (_gate)
+        {
+            return _settings.Aliases.FirstOrDefault(record =>
+                IPAddress.TryParse(record.Ip, out var ip)
+                && (NetworkAdapterService.ToUint(ip) & NetworkAdapterService.MaskFromPrefix(24)) == targetNet);
+        }
+    }
+
+    /// <summary>
+    /// Garantit qu'une IP alias existe sur la carte dans le /24 de targetIp :
+    /// - réutilise un alias déjà posé dans ce /24 (double-clic idempotent) ;
+    /// - sinon vérifie par SendARP que le candidat est libre, le pose, puis vérifie
+    ///   qu'il est bien actif sur la carte (conflit Windows) ; en cas de refus,
+    ///   retire l'alias et essaie le candidat suivant.
+    /// </summary>
+    public AliasEnsureResult EnsureAliasForSubnet(
+        AdapterInfo adapter,
+        string targetIp,
+        string? deviceMac,
+        Func<string, bool> confirmSubnetConflict,
+        Action<string>? progress = null)
+    {
+        var existing = FindExistingAliasInSubnet(targetIp);
+        if (existing is not null)
+        {
+            progress?.Invoke($"Alias existant réutilisé : {existing.Ip} sur « {adapter.Name} ».");
+            return new AliasEnsureResult(true, false, existing.Ip, null);
+        }
+
+        if (NetworkAdapterService.HasSubnetConflictOnOtherAdapter(adapter.Id, IPAddress.Parse(targetIp), out var conflict))
+        {
+            bool go = confirmSubnetConflict(
+                $"Conflit de sous-réseau détecté :\n{conflict}\n\n" +
+                $"Ajouter quand même une adresse temporaire dans le /24 de {targetIp} sur « {adapter.Name} » ?");
+            if (!go)
+            {
+                return new AliasEnsureResult(false, true, null, null);
+            }
+        }
+
+        var tried = new HashSet<string>();
+        for (int attempt = 1; attempt <= MaxAliasAttempts; attempt++)
+        {
+            var candidate = FindFreeAliasIp(targetIp, adapter.PrimaryIpv4, tried);
+            if (candidate is null)
+            {
+                return new AliasEnsureResult(false, false, null,
+                    $"Aucune adresse libre trouvée dans le /24 de {targetIp} (plage .100–.199).");
+            }
+            tried.Add(candidate);
+            progress?.Invoke($"Ajout de l'adresse temporaire {candidate} sur « {adapter.Name} »…");
+            if (AddAlias(adapter, candidate, deviceMac, verify: true))
+            {
+                return new AliasEnsureResult(true, false, candidate, null);
+            }
+            progress?.Invoke(
+                $"{candidate} refusé (adresse déjà utilisée ou conflit détecté par Windows) — essai avec une autre adresse ({attempt + 1}/{MaxAliasAttempts})…");
+        }
+        return new AliasEnsureResult(false, false, null,
+            "Échec de l'ajout d'IP alias après plusieurs essais (voir messages d'état).");
+    }
+
+    /// <summary>
+    /// Ajoute une IP alias (store=active) sur la carte sélectionnée et la trace dans les
+    /// paramètres. Avec <paramref name="verify"/> : vérifie après un court délai que
+    /// l'adresse est bien active sur la carte ; si Windows l'a refusée (adresse en
+    /// double détectée), tente le nettoyage et échoue proprement.
+    /// </summary>
+    public bool AddAlias(AdapterInfo adapter, string aliasIp, string? deviceMac = null, bool verify = false)
     {
         var args = $"interface ipv4 add address name=\"{adapter.Name}\" address={aliasIp} mask=255.255.255.0 store=active";
         var (exitCode, output) = RunNetsh(args);
@@ -59,6 +153,21 @@ public sealed class AliasIpService
             StatusMessage?.Invoke($"netsh a échoué (code {exitCode}) : {TrimOutput(output)}");
             return false;
         }
+
+        if (verify)
+        {
+            Thread.Sleep(500);
+            if (!IsAddressOnAdapter(adapter.Id, aliasIp))
+            {
+                // Windows a détecté un conflit (DAD) : l'adresse n'est pas active.
+                RunNetsh($"interface ipv4 delete address name=\"{adapter.Name}\" address={aliasIp} store=active");
+                StatusMessage?.Invoke(
+                    $"Windows a refusé {aliasIp} (adresse en double détectée) — alias retiré, essai suivant.");
+                return false;
+            }
+            LocalHostFilter.Refresh();
+        }
+
         lock (_gate)
         {
             _settings.Aliases.Add(new AliasRecord
@@ -91,6 +200,7 @@ public sealed class AliasIpService
             // Une adresse ajoutée en store=active peut ne pas exister en store=persistent : pas une erreur.
             StatusMessage?.Invoke($"Suppression de l'alias {record.Ip} : {TrimOutput(output)}");
         }
+        LocalHostFilter.Refresh();
         return true;
     }
 
@@ -125,6 +235,28 @@ public sealed class AliasIpService
         lock (_gate)
         {
             return _settings.Aliases.ToList();
+        }
+    }
+
+    /// <summary>Vrai si l'adresse est actuellement configurée sur la carte donnée.</summary>
+    private static bool IsAddressOnAdapter(string adapterId, string ip)
+    {
+        try
+        {
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => n.Id == adapterId);
+            if (nic is null)
+            {
+                return false;
+            }
+            return nic.GetIPProperties().UnicastAddresses
+                .Any(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                          && a.Address.ToString() == ip);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Alias: vérification de {ip} sur {adapterId} échouée : {ex.Message}");
+            return false;
         }
     }
 

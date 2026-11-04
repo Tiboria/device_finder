@@ -13,6 +13,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Carte réseau à surveiller -->
@@ -32,7 +33,18 @@
                 <Button x:Name="InstallNpcapButton" DockPanel.Dock="Right" Content="Installer Npcap…"
                         Padding="12,3" Margin="8,0,0,0" Click="InstallNpcapButton_Click"/>
                 <TextBlock x:Name="NpcapStatusText" TextWrapping="Wrap" VerticalAlignment="Center"
-                           Text="Capture ARP indisponible — Npcap n'est pas installé. La détection fonctionne toujours (broadcasts, scan APIPA à venir), mais les équipements en IP fixe silencieux ne seront pas détectés."/>
+                           Text="Capture ARP indisponible — Npcap n'est pas installé. La détection fonctionne toujours (broadcasts, scan APIPA), mais les équipements en IP fixe silencieux ne seront pas détectés."/>
+            </DockPanel>
+        </Border>
+
+        <!-- Bandeau résidus de session précédente -->
+        <Border x:Name="ResidualAliasesBorder" Grid.Row="1" Margin="0,0,0,8"
+                Background="#FDE7E7" BorderBrush="#C0392B" BorderThickness="1"
+                CornerRadius="4" Padding="8,5" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="CleanResidualButton" DockPanel.Dock="Right" Content="Supprimer ces alias"
+                        Padding="12,3" Margin="8,0,0,0" Click="CleanResidualButton_Click"/>
+                <TextBlock x:Name="ResidualAliasesText" TextWrapping="Wrap" VerticalAlignment="Center"/>
             </DockPanel>
         </Border>
 
@@ -102,10 +114,66 @@
                     Margin="0,0,8,0" Click="CopyMacButton_Click" IsEnabled="False"/>
             <Button x:Name="CopyIpButton" Content="Copier l'IP" Padding="12,5"
                     Margin="0,0,8,0" Click="CopyIpButton_Click" IsEnabled="False"/>
+            <Button x:Name="RestoreNetworkButton" Content="Restaurer la config réseau" Padding="12,5"
+                    Margin="0,0,8,0" Click="RestoreNetworkButton_Click"/>
         </WrapPanel>
 
+        <!-- Mode IP manuelle : utilisable sans Npcap -->
+        <GroupBox Grid.Row="4" Margin="0,10,0,0" Header="IP manuelle — sonder une IP ou une petite plage">
+            <StackPanel>
+                <DockPanel Margin="0,2,0,4">
+                    <Button x:Name="ManualProbeButton" DockPanel.Dock="Right" Content="Sonder" Padding="14,3"
+                            Margin="8,0,0,0" Click="ManualProbeButton_Click"/>
+                    <TextBlock Text="IP ou plage :" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox x:Name="ManualIpBox" Width="230" VerticalAlignment="Center"
+                             KeyDown="ManualIpBox_KeyDown"/>
+                    <TextBlock Foreground="#888888" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
+                               Text="Ex. 10.0.0.50 · 192.168.1.50-60 · 172.16.0.10-172.16.0.20 — pose un alias si besoin puis sonde ; double-clic sur un résultat pour ouvrir sa page web."/>
+                </DockPanel>
+                <ListView x:Name="ManualResultsView" Height="110"
+                          MouseDoubleClick="ManualResultsView_MouseDoubleClick"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.View>
+                        <GridView>
+                            <GridViewColumn Header="IP" Width="130">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Ip}" FontWeight="Bold"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="Adresse MAC" Width="160">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Mac}"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="Constructeur" Width="230">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Vendor}" TextTrimming="CharacterEllipsis"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="État" Width="140">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Status}"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </StackPanel>
+        </GroupBox>
+
         <!-- Barre de statut -->
-        <TextBlock x:Name="StatusBar" Grid.Row="4" Margin="0,10,0,0"
-                   Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>
+        <DockPanel Grid.Row="5" Margin="0,10,0,0">
+            <TextBlock x:Name="ApipaStatusText" DockPanel.Dock="Right" Foreground="#888888"
+                       VerticalAlignment="Center"/>
+            <TextBlock x:Name="StatusBar" Foreground="#555555" TextWrapping="Wrap" Text="Prêt."/>
+        </DockPanel>
     </Grid>
 </Window>

@@ -21,7 +21,8 @@ public sealed record OpenResult(OpenOutcome Outcome, string? Url = null, string?
 /// Ouverture de la page web d'administration d'un device en un clic :
 /// - si le device est joignable : ouverture directe ;
 /// - sinon : ajout automatique (sans confirmation) d'une IP alias dans le sous-réseau
-///   du device sur la carte Ethernet sélectionnée, puis ouverture.
+///   du device sur la carte Ethernet sélectionnée (idempotent : un alias existant dans
+///   le /24 est réutilisé), puis ouverture.
 /// Seul un conflit de sous-réseau avec une autre carte active demande une confirmation.
 /// </summary>
 public sealed class DeviceOpenerService
@@ -52,28 +53,17 @@ public sealed class DeviceOpenerService
         string? aliasIp = null;
         if (!reachable)
         {
-            aliasIp = AliasIpService.FindFreeAliasIp(deviceIp, adapter.PrimaryIpv4);
-            if (aliasIp is null)
+            var ensure = await Task.Run(() => _aliasService.EnsureAliasForSubnet(
+                adapter, deviceIp, device.Mac, confirmSubnetConflict, progress));
+            if (ensure.Cancelled)
             {
-                return new OpenResult(OpenOutcome.Failed,
-                    Message: $"Aucune adresse libre trouvée dans le /24 de {deviceIp} (plage .100–.199).");
+                return new OpenResult(OpenOutcome.Cancelled);
             }
-            if (NetworkAdapterService.HasSubnetConflictOnOtherAdapter(adapter.Id, System.Net.IPAddress.Parse(deviceIp), out var conflict))
+            if (!ensure.Ok)
             {
-                bool go = confirmSubnetConflict(
-                    $"Conflit de sous-réseau détecté :\n{conflict}\n\n" +
-                    $"Ajouter quand même l'adresse temporaire {aliasIp} sur « {adapter.Name} » ?");
-                if (!go)
-                {
-                    return new OpenResult(OpenOutcome.Cancelled);
-                }
+                return new OpenResult(OpenOutcome.Failed, Message: ensure.Message ?? "Échec de l'ajout d'IP alias.");
             }
-
-            progress?.Invoke($"Ajout de l'adresse temporaire {aliasIp} sur « {adapter.Name} »…");
-            if (!_aliasService.AddAlias(adapter, aliasIp, device.Mac))
-            {
-                return new OpenResult(OpenOutcome.Failed, Message: $"Échec de l'ajout de l'IP alias {aliasIp}.");
-            }
+            aliasIp = ensure.AliasIp;
 
             // Laisser le stack ARP/ping prendre en compte l'alias, puis re-tester.
             for (int attempt = 0; attempt < 10; attempt++)

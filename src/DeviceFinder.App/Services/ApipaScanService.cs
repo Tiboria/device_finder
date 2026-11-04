@@ -1,0 +1,118 @@
+namespace DeviceFinder.App.Services;
+
+/// <summary>
+/// Balayage ARP périodique du range APIPA 169.254.0.0/16 via SendARP,
+/// parallélisé. Interrompu proprement au changement de carte et à la fermeture.
+/// Un équipement APIPA qui ne répond pas au ping reste détectable par ARP.
+/// </summary>
+public sealed class ApipaScanService : IDisposable
+{
+    private const int Parallelism = 64;
+    private const int PauseBetweenSweepsSeconds = 45;
+
+    private CancellationTokenSource? _cts;
+    private Task? _sweepTask;
+    private int _progressPercent = -1;
+
+    /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP sondée).</summary>
+    public event Action<string, string>? DeviceObservation;
+
+    public bool IsRunning { get; private set; }
+
+    /// <summary>Progression du balayage en cours (0–100), -1 si inactif.</summary>
+    public int ProgressPercent => _progressPercent;
+
+    public void Start(AdapterInfo adapter)
+    {
+        Stop();
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        IsRunning = true;
+        _sweepTask = Task.Run(() => SweepLoopAsync(token));
+    }
+
+    public void Stop()
+    {
+        _cts?.Cancel();
+        try
+        {
+            _sweepTask?.Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (AggregateException)
+        {
+            // Annulation en cours : normal.
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"APIPA: arrêt : {ex.Message}");
+        }
+        _cts?.Dispose();
+        _cts = null;
+        _sweepTask = null;
+        IsRunning = false;
+        _progressPercent = -1;
+    }
+
+    public void Dispose() => Stop();
+
+    private async Task SweepLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            SweepOnce(token);
+            if (token.IsCancellationRequested)
+            {
+                break;
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(PauseBetweenSweepsSeconds), token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    private void SweepOnce(CancellationToken token)
+    {
+        long done = 0;
+        const long total = 256L * 254;
+        _progressPercent = 0;
+        try
+        {
+            Parallel.For(0, 256,
+                new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Parallelism },
+                secondOctet =>
+                {
+                    for (int host = 1; host <= 254; host++)
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        var ip = new System.Net.IPAddress(new byte[] { 169, 254, (byte)secondOctet, (byte)host });
+                        var mac = SendArpResolver.TryResolve(ip);
+                        if (mac is not null)
+                        {
+                            DeviceObservation?.Invoke(SendArpResolver.FormatMac(mac), ip.ToString());
+                        }
+                        var count = Interlocked.Increment(ref done);
+                        if ((count & 0x1FF) == 0)
+                        {
+                            _progressPercent = (int)(count * 100 / total);
+                        }
+                    }
+                });
+        }
+        catch (OperationCanceledException)
+        {
+            // Interruption demandée : sortie propre.
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"APIPA: balayage interrompu : {ex.Message}");
+        }
+    }
+}

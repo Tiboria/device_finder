@@ -30,27 +30,42 @@ UAC (manifest `requireAdministrator`) car elle modifie la configuration réseau.
 ## Npcap (capture ARP)
 
 La capture des trames ARP nécessite Npcap. Sans Npcap, l'application fonctionne en
-mode dégradé (écoute passive des broadcasts) et affiche un bandeau
-« Capture ARP indisponible » avec un bouton d'installation guidée.
+mode dégradé (écoute passive des broadcasts, scan APIPA, mode IP manuelle) et
+affiche un bandeau « Capture ARP indisponible ».
 
-Pour l'installation guidée, placez l'installeur `npcap-x.x.exe` :
-- à côté de `DeviceFinder.exe`, ou
-- dans le sous-dossier `redist/`.
-
-L'installation est silencieuse (`/S`), l'option « install for Nmap-compatible mode »
-n'est pas passée (donc désactivée), et la capture démarre ensuite sans redémarrer
-l'application. L'installeur sera embarqué dans le packaging final (Étape 5).
+L'installeur `npcap-1.88.exe` est **embarqué en ressource dans l'exécutable** :
+un seul dossier à copier sur clé USB. Si Npcap est absent, le bouton
+« Installer Npcap » extrait l'installeur vers `%TEMP%\DeviceFinder` et lance
+l'assistant en mode GUI ; la capture démarre ensuite sans redémarrer
+l'application. En mode silencieux, l'option « install for Nmap-compatible mode »
+n'est pas passée (donc désactivée). Npcap reste une option de détection étendue,
+jamais un prérequis.
 
 ## État d'avancement
 
-- **Étape 1 (MVP) — réalisée** : sélection de carte Ethernet, écoute passive des
-  broadcasts (SSDP, WS-Discovery/ONVIF, mDNS, NBNS), capture ARP via Npcap avec
-  installation guidée, liste des devices (MAC, constructeur via base OUI IEEE
+- **Étape 1 (MVP) — validée sur PC physique** : sélection de carte Ethernet,
+  écoute passive des broadcasts (SSDP, WS-Discovery/ONVIF, mDNS, NBNS), capture
+  ARP via Npcap, liste des devices (MAC, constructeur via base OUI IEEE
   embarquée, IP, mode déduit, pastille joignable, dernière vue), copie MAC/IP,
-  ouverture de la page web dans le navigateur externe avec ajout automatique d'IP
-  alias (première libre en .100 du /24) et avertissement en cas de conflit de
-  sous-réseau.
-- Étape 2 : scan APIPA + nettoyage des alias + bandeaux + restauration config.
+  ouverture de la page web dans le navigateur externe avec ajout automatique
+  d'IP alias et avertissement en cas de conflit de sous-réseau.
+- **Étape 2 — réalisée, en test** :
+  - exclusion de la machine locale de la liste (toutes ses MAC et IPv4, toutes
+    cartes confondues, rafraîchies périodiquement) ;
+  - nettoyage des alias à la fermeture + détection au démarrage des résidus
+    d'une session précédente (bandeau rouge « Supprimer ces alias ») ;
+  - robustesse de l'alias : SendARP avant pose (IP locales exclues),
+    double-clic idempotent (réutilisation de l'alias déjà posé dans le /24),
+    vérification post-pose — si Windows refuse l'adresse (conflit), retrait et
+    candidat suivant ;
+  - mode « IP manuelle » : saisie d'une IP ou d'une petite plage
+    (`10.0.0.50`, `192.168.1.50-60`, `172.16.0.10-172.16.0.20`), pose d'alias,
+    sonde ping/SendARP, résultats avec MAC/constructeur, ouverture de la page
+    web en double-clic — pleinement utilisable sans Npcap ;
+  - scan APIPA périodique du 169.254.0.0/16 via SendARP (parallélisé,
+    interrompu proprement, progression affichée en bas à droite) ;
+  - installeur Npcap embarqué dans l'exe (extraction + assistant GUI) ;
+  - bouton « Restaurer la config réseau ».
 - Étape 3 : navigateur intégré WebView2 + ports/protocole par device + détail/historique.
 - Étape 4 : mini-serveur DHCP optionnel.
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
@@ -63,7 +78,8 @@ DeviceFinder.sln
     ├── App.xaml(.cs), MainWindow.xaml(.cs), app.manifest, AssemblyInfo.cs
     ├── Models/
     │   ├── Device.cs          # device identifié par MAC, INPC pour l'UI
-    │   └── DeviceStore.cs     # registre thread-safe des devices détectés
+    │   ├── DeviceStore.cs     # registre thread-safe des devices détectés
+    │   └── ManualProbeItem.cs # ligne de résultat du mode IP manuelle
     └── Services/
         ├── AppSettings.cs          # paramètres + trace des IP alias (%APPDATA%/DeviceFinder)
         ├── OuiLookup.cs            # base OUI IEEE embarquée (Resources/oui*.csv)
@@ -71,8 +87,11 @@ DeviceFinder.sln
         ├── NetworkAdapterService.cs# énumération des cartes, conflits de sous-réseau
         ├── BroadcastListenerService.cs # SSDP, WS-Discovery, mDNS, NBNS
         ├── ArpCaptureService.cs    # capture ARP Npcap/SharpPcap (mode promiscuous)
-        ├── NpcapService.cs          # détection + installation guidée de Npcap
-        ├── AliasIpService.cs        # IP alias via netsh (store=active, jamais persistant)
+        ├── NpcapService.cs          # détection + installeur Npcap embarqué (extraction + installation)
+        ├── AliasIpService.cs        # IP alias via netsh (store=active) + garantie robuste/idempotente
+        ├── ApipaScanService.cs      # balayage ARP périodique du 169.254.0.0/16
+        ├── LocalHostFilter.cs       # exclusion de la machine locale (MAC/IP, toutes cartes)
+        ├── ManualProbeService.cs    # mode IP manuelle : parsing de plage + sonde ping/SendARP
         ├── ReachabilityMonitor.cs   # ping ICMP toutes les 5 s par device
         └── DeviceOpenerService.cs   # ouverture navigateur + logique d'alias
 ```

@@ -28,6 +28,8 @@
     <Content Include="Resources\oui36.csv">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- Installeur Npcap embarqué dans l'exe : un seul fichier autonome sur clé USB. -->
+    <EmbeddedResource Include="Resources\npcap-1.88.exe" LogicalName="DeviceFinder.Resources.npcap-1.88.exe" />
   </ItemGroup>
 
 </Project>

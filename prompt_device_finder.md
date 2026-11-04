@@ -84,6 +84,13 @@ Développe et fais-moi valider **étape par étape**, dans cet ordre, sans antic
 
 1. **Étape 1 (MVP)** : squelette WPF + sélection de carte + écoute passive des broadcasts + **capture des trames ARP (Npcap) avec installation guidée** + liste des devices avec MAC/constructeur/IP + ouverture dans le navigateur externe avec ajout automatique d'alias IP.
 2. **Étape 2** : scan APIPA + nettoyage des alias + bandeaux d'avertissement + restauration config.
+   - **Correctifs et évolutions issus du test réel de l'étape 1 (04/11/2026)** :
+     - **Filtre d'auto-détection** : le PC hôte apparaît dans sa propre liste (il émet des ARP pour sa passerelle). Exclure la machine locale de la liste (ses MAC et ses IP, toutes cartes confondues).
+     - **Nettoyage des alias** : à la fermeture de l'app, retirer tous les alias posés pendant la session. Au démarrage, détecter les alias résiduels d'une session précédente (crash) et les proposer à la suppression.
+     - **Robustesse de l'alias** : vérifier par SendARP que l'IP d'alias est libre avant de la poser (y compris vis-à-vis des IP locales), rendre le double-clic idempotent (ne pas re-poser un alias existant dans le même /24), et gérer proprement un éventuel conflit signalé par Windows (un conflit a été observé une fois lors du premier test) : vérifier après pose que l'adresse est bien active sur la carte, sinon retirer l'alias et essayer le candidat suivant.
+     - **Mode « IP manuelle »** : champ pour saisir une IP candidate (ou une petite plage), l'app pose l'alias, sonde (ping/SendARP), affiche l'état, permet d'ouvrir la page web. L'outil doit être pleinement utilisable sans Npcap grâce à ce mode.
+     - **Enrobage Npcap** : embarquer l'installateur Npcap (npcap-1.88.exe) en ressource dans l'exe ; si Npcap est absent, l'app extrait et lance l'installateur (mode GUI accepté, pas besoin de silencieux) — objectif : un seul fichier autonome sur clé USB. Npcap reste une option de détection étendue, jamais un prérequis.
+     - Le scan APIPA (169.254.0.0/16 via SendARP), les bandeaux d'avertissement et le bouton « Restaurer la config réseau » restent au programme de l'étape 2 comme initialement prévu.
 3. **Étape 3** : navigateur intégré WebView2 + gestion des ports/protocole par device + panneau de détail/historique.
 4. **Étape 4** : mini-serveur DHCP optionnel.
 5. **Étape 5** : packaging final — installeur hors-ligne (Inno Setup avec Npcap embarqué) + version portable zip, testés sur une machine sans internet.
