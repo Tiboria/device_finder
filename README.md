@@ -116,10 +116,13 @@ jamais un prérequis.
   - à l'activation : pose automatique de l'IP du PC sur la carte sélectionnée en
     alias marqué (même robustesse que les alias de device : SendARP, vérification
     DAD, confirmation en cas de conflit de sous-réseau avec une autre carte active) ;
-  - le serveur (UDP 67) ne répond **qu'aux DHCPDISCOVER arrivés sur la carte
-    sélectionnée** : le socket écoute sur 0.0.0.0:67 et le ciblage repose sur le
-    filtre IP_PKTINFO de l'index de la carte d'arrivée (compteur de rejets
-    visible) ; les réponses (OFFER/ACK/NAK)
+  - le serveur (UDP 67) ne répond **qu'aux DHCPDISCOVER de la transaction du pool
+    (la carte sélectionnée)** : le socket écoute sur 0.0.0.0:67 et le ciblage
+    de carte repose sur le scoping des réponses — l'OFFER part en broadcast
+    dirigé du /24 du pool (sous-réseau qui n'existe que sur la carte
+    sélectionnée, l'alias), donc un DISCOVER venu d'une autre carte (WiFi/VPN)
+    ne voit jamais l'OFFER et ne peut pas compléter sa transaction ; les
+    réponses (OFFER/ACK/NAK)
     partent en broadcast dirigé vers le /24 du pool : elles sortent forcément par
     la carte qui porte le sous-réseau, jamais par la route par défaut (WiFi/VPN) ;
   - transaction DHCP complète : OFFER (honore l'IP demandée si elle est libre),
@@ -156,7 +159,25 @@ jamais un prérequis.
       sur la partie hôte en octets ;
     - compteurs DHCP permanents dans la barre de statut : DISCOVER reçus,
       OFFER émis, REQUEST reçus, ACK/NAK, datagrammes rejetés (autre carte,
-      doit bouger hors banc), baux attribués.
+      doit bouger hors banc), baux attribués ;
+  - **correctif « boucle muette » (bis, banc nmcli + pktmon)** :
+    - preuves : pktmon voit les DISCOVER arriver à la carte, un listener
+      PowerShell bindé sur 0.0.0.0:67 les reçoit, l'app reste à 0 reçu —
+      l'écart portait sur la primitive de réception : le serveur utilisait
+      `ReceiveMessageFromAsync` (WSARecvMsg + IP_PKTINFO), resté muet face aux
+      broadcasts limités ;
+    - la boucle reçoit désormais par `ReceiveFromAsync` (recvfrom), la
+      primitive exacte du listener de preuve ;
+    - comptage brut « datagrammes reçus » incrémenté avant tout traitement ;
+    - blindage : aucune exception avalée — compteur « erreurs de réception »
+      + message systématique en barre de statut, le traitement d'un
+      datagramme défaillant ne tue jamais la boucle ;
+    - le ciblage de carte (IP_PKTINFO d'arrivée, muet sur le banc) est remplacé
+      par le scoping des réponses : l'OFFER en broadcast dirigé du /24 du pool
+      n'existe que sur la carte sélectionnée, une transaction venue d'une
+      autre carte ne peut pas aboutir ;
+    - audit : bind et réception partagent le même objet socket (instance
+      unique tracée dans le code).
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
 ## Architecture

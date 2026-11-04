@@ -133,11 +133,13 @@ public partial class MainWindow : Window
             : "broadcasts : inactifs";
 
         string dhcp = _dhcpServer.IsRunning
-            ? $"serveur DHCP : ACTIF (port 67, 0.0.0.0) — DISCOVER reçus {_dhcpServer.DiscoversSeen}, " +
-              $"OFFER émis {_dhcpServer.OffersSent}, REQUEST reçus {_dhcpServer.RequestsSeen}, " +
-              $"ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
-              $"datagrammes rejetés (autre carte) {_dhcpServer.RejectedOtherAdapter}, " +
-              $"pour un autre serveur {_dhcpServer.IgnoredOtherServer}, baux attribués {_dhcpServer.BoundLeases}"
+            ? $"serveur DHCP : ACTIF (port 67) — datagrammes reçus {_dhcpServer.DatagramsSeen}, " +
+              $"DISCOVER reçus {_dhcpServer.DiscoversSeen}, OFFER émis {_dhcpServer.OffersSent}, " +
+              $"REQUEST reçus {_dhcpServer.RequestsSeen}, ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
+              $"baux attribués {_dhcpServer.BoundLeases}" +
+              (_dhcpServer.ReceiveErrors > 0
+                  ? $" — ERREURS de réception {_dhcpServer.ReceiveErrors} ({_dhcpServer.LastReceiveError})"
+                  : "")
             : "serveur DHCP : inactif";
 
         return $"{adapter} · {capture} · {broadcasts} · {dhcp}";

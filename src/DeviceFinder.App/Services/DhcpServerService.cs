@@ -19,19 +19,23 @@ public sealed record DhcpLeaseView(string Mac, string Ip, string State, string E
 /// <summary>
 /// Mini-serveur DHCP intégré (option activable/désactivable, désactivé par défaut).
 /// Le socket écoute sur UDP 67 de toutes les adresses (0.0.0.0) — sur Windows, un
-/// socket lié à une IP unicast ne reçoit PAS les broadcasts limités
-/// (255.255.255.255:67) dans lesquels partent les DHCPDISCOVER — et chaque
-/// datagramme est filtré par IP_PKTINFO sur l'index de la carte d'arrivée :
-/// le serveur ne répond qu'aux DISCOVER arrivés sur la carte Ethernet sélectionnée.
-/// L'IP du PC sur le /24 du pool (posée en alias par l'app, tracée avec le marqueur
-/// <see cref="AliasIpService.DhcpMarkerMac"/> et donc nettoyée comme toute IP alias)
-/// sert d'adresse source des réponses, de passerelle et de « server identifier ».
-/// Le pool /24 est configurable. La transaction DHCP (OFFER puis ACK) révèle
-/// directement la MAC du client et l'IP attribuée : le couple est remonté via
+/// socket lié à une IP unicast ne reçoit pas les broadcasts limités
+/// (255.255.255.255:67), et WSARecvMsg (ReceiveMessageFromAsync + IP_PKTINFO) est
+/// resté muet face à ces mêmes broadcasts sur banc : la réception utilise donc
+/// ReceiveFromAsync (recvfrom), primitive prouvée fonctionnelle sur le banc.
+/// Le ciblage de la carte sélectionnée repose sur le SCOPAGE des réponses :
+/// l'OFFER part en broadcast dirigé vers le /24 du pool (ex. 192.168.168.255),
+/// sous-réseau qui n'existe que sur la carte sélectionnée (l'alias du serveur) —
+/// un DHCPDISCOVER venu d'une autre carte (WiFi, VPN) ne peut jamais compléter sa
+/// transaction : il ne voit pas l'OFFER, qui ne quitte pas le lien direct. À cela
+/// s'ajoutent : le contrôle de conflit de sous-réseau à l'activation, l'exclusion
+/// des MAC locales, et l'attribution des baux limitée au pool du /24 sélectionné.
+/// L'IP du PC sur ce /24 (posée en alias par l'app, tracée avec le marqueur
+/// <see cref="AliasIpService.DhcpMarkerMac"/> et donc nettoyée comme toute IP
+/// alias) sert d'adresse source des réponses, de passerelle et de « server
+/// identifier ». La transaction DHCP (OFFER puis ACK) révèle directement la MAC
+/// du client et l'IP attribuée : le couple est remonté via
 /// <see cref="DeviceObservation"/> pour nourrir la liste des devices.
-/// Les réponses sont envoyées en broadcast dirigé vers le /24 du pool
-/// (ex. 192.168.99.255) : le datagramme sort ainsi forcément par la carte qui
-/// porte le sous-réseau, jamais par la route par défaut (WiFi, VPN…).
 /// </summary>
 public sealed class DhcpServerService : IDisposable
 {
@@ -42,9 +46,6 @@ public sealed class DhcpServerService : IDisposable
     /// <summary>Une OFFER non confirmée par un DHCPREQUEST est libérée après ce délai.</summary>
     private const int OfferHoldSeconds = 60;
     public const int MaxPoolSize = 128;
-    /// <summary>IP_PKTINFO (option Windows) : index de la carte d'arrivée du datagramme.</summary>
-    private const SocketOptionName IpPktInfo = (SocketOptionName)19;
-
     private sealed class DhcpPacket
     {
         public required byte[] Raw { get; init; }
@@ -74,8 +75,6 @@ public sealed class DhcpServerService : IDisposable
     private readonly Dictionary<string, DhcpLease> _leases = new(StringComparer.OrdinalIgnoreCase);
     private Socket? _socket;
     private CancellationTokenSource? _cts;
-    private uint _ifIndex;
-    private uint _ipv4Index;
     private IPAddress? _serverIp;
     private IPAddress? _poolStart;
     private IPAddress? _poolEnd;
@@ -86,7 +85,8 @@ public sealed class DhcpServerService : IDisposable
     private long _requestsSeen;
     private long _acksSent;
     private long _naksSent;
-    private long _rejectedOtherAdapter;
+    private long _datagramsSeen;
+    private long _receiveErrors;
     private long _ignoredOtherServer;
 
     /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP attribuée) — levée à l'OFFER puis à l'ACK.</summary>
@@ -110,7 +110,11 @@ public sealed class DhcpServerService : IDisposable
     public long RequestsSeen => Interlocked.Read(ref _requestsSeen);
     public long AcksSent => Interlocked.Read(ref _acksSent);
     public long NaksSent => Interlocked.Read(ref _naksSent);
-    public long RejectedOtherAdapter => Interlocked.Read(ref _rejectedOtherAdapter);
+    /// <summary>Datagrammes UDP reçus sur le port 67 — incrémenté AVANT tout traitement.</summary>
+    public long DatagramsSeen => Interlocked.Read(ref _datagramsSeen);
+    /// <summary>Erreurs de réception/traitement : aucune exception n'est avalée.</summary>
+    public long ReceiveErrors => Interlocked.Read(ref _receiveErrors);
+    public string? LastReceiveError { get; private set; }
     public long IgnoredOtherServer => Interlocked.Read(ref _ignoredOtherServer);
 
     /// <summary>Bails actuellement actifs (OFFER non confirmée exclue après purge).</summary>
@@ -149,11 +153,11 @@ public sealed class DhcpServerService : IDisposable
             // /ICS), le bind échoue et l'utilisateur est prévenu au lieu que les
             // deux serveurs répondent en concurrence.
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Broadcast, true);
-            socket.SetSocketOption(SocketOptionLevel.IP, IpPktInfo, true);
             // Bind sur 0.0.0.0 : sur Windows, un socket lié à une IP unicast ne
             // reçoit PAS les broadcasts limités (255.255.255.255:67) des DHCPDISCOVER.
-            // Le ciblage de la carte repose sur le filtre IP_PKTINFO (voir la boucle
-            // de réception), pas sur le bind.
+            // Pas d'IP_PKTINFO : sur Windows, WSARecvMsg (ReceiveMessageFromAsync)
+            // est resté muet face aux broadcasts limités sur le banc — la réception
+            // utilise ReceiveFromAsync (voir StartReceiveLoop).
             socket.Bind(new IPEndPoint(IPAddress.Any, DhcpServerPort));
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
@@ -174,14 +178,15 @@ public sealed class DhcpServerService : IDisposable
         _poolStart = poolStart;
         _poolEnd = poolEnd;
         _poolBroadcast = new IPAddress(new byte[] { poolBytes[0], poolBytes[1], poolBytes[2], 255 });
-        _ifIndex = adapter.InterfaceIndex;
-        _ipv4Index = adapter.Ipv4Index;
         AdapterName = adapter.Name;
         ServerIpText = serverIp.ToString();
         PoolStartText = poolStart.ToString();
         PoolEndText = poolEnd.ToString();
 
         _cts = new CancellationTokenSource();
+        // Auditeur : une seule instance de socket — celle-ci est bindée ci-dessus,
+        // reçue par StartReceiveLoop (même objet) et exposée dans _socket pour les
+        // émissions (SendTo). Jamais de seconde socket parallèle.
         _socket = socket;
         StartReceiveLoop(socket, _cts.Token);
         IsRunning = true;
@@ -353,6 +358,17 @@ public sealed class DhcpServerService : IDisposable
 
     // ---------------------------------------------------------------- Réception
 
+    /// <summary>
+    /// Boucle de réception du serveur. Reçoit sur LE MÊME objet socket que celui qui
+    /// a été bindé (passé en paramètre depuis Start). La réception utilise
+    /// ReceiveFromAsync (recvfrom simple) : sur le banc du 2e correctif, cette
+    /// primitive recevait les DISCOVER en broadcast limité (255.255.255.255:67)
+    /// alors que ReceiveMessageFromAsync (WSARecvMsg + IP_PKTINFO) restait muette.
+    /// IP_PKTINFO est donc absent : le ciblage de carte repose sur le scoping des
+    /// réponses (voir la doc de la classe).
+    /// Chaque itération est blindée : comptage brut AVANT tout traitement, aucune
+    /// exception avalée (compteur « erreurs de réception » + message de statut).
+    /// </summary>
     private void StartReceiveLoop(Socket socket, CancellationToken token)
     {
         _ = Task.Run(async () =>
@@ -360,22 +376,15 @@ public sealed class DhcpServerService : IDisposable
             var buffer = new byte[1024];
             while (!token.IsCancellationRequested)
             {
+                SocketReceiveFromResult result;
                 try
                 {
-                    var result = await socket.ReceiveMessageFromAsync(
+                    result = await socket.ReceiveFromAsync(
                         new ArraySegment<byte>(buffer), SocketFlags.None,
                         new IPEndPoint(IPAddress.Any, 0));
-                    // Ciblage strict : ne traiter que les datagrammes arrivés sur la
-                    // carte sélectionnée (même double index que l'écoute des broadcasts).
-                    var arrival = (uint)result.PacketInformation.Interface;
-                    if (arrival != 0 && arrival != _ifIndex && arrival != _ipv4Index)
-                    {
-                        Interlocked.Increment(ref _rejectedOtherAdapter);
-                        continue;
-                    }
-                    var data = new byte[result.ReceivedBytes];
-                    Array.Copy(buffer, data, result.ReceivedBytes);
-                    HandleDatagram(data);
+                    // Comptage brut, avant tout traitement : ce compteur doit
+                    // bouger dès le premier datagramme, quel qu'il soit.
+                    Interlocked.Increment(ref _datagramsSeen);
                 }
                 catch (SocketException) when (token.IsCancellationRequested)
                 {
@@ -387,11 +396,27 @@ public sealed class DhcpServerService : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"DHCP: réception : {ex.Message}");
-                    if (token.IsCancellationRequested)
-                    {
-                        break;
-                    }
+                    // Aucune exception avalée : compteur + message visibles en statut.
+                    Interlocked.Increment(ref _receiveErrors);
+                    LastReceiveError = ex.Message;
+                    StatusMessage?.Invoke(
+                        $"DHCP : erreur de réception n°{_receiveErrors} : {ex.Message}");
+                    continue;
+                }
+
+                try
+                {
+                    var data = new byte[result.ReceivedBytes];
+                    Array.Copy(buffer, data, result.ReceivedBytes);
+                    HandleDatagram(data);
+                }
+                catch (Exception ex)
+                {
+                    // Le traitement d'un datagramme ne doit jamais tuer la boucle.
+                    Interlocked.Increment(ref _receiveErrors);
+                    LastReceiveError = ex.Message;
+                    StatusMessage?.Invoke(
+                        $"DHCP : traitement d'un datagramme échoué : {ex.Message}");
                 }
             }
         }, token);
