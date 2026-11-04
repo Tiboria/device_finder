@@ -26,6 +26,8 @@ public sealed class Device : INotifyPropertyChanged
     private DateTime _lastSeen;
     private bool _reachable;
     private bool _reachabilityKnown;
+    /// <summary>Vrai dès qu'une adresse a été attribuée par le mini-serveur DHCP intégré.</summary>
+    private bool _modeFromDhcp;
 
     public Device(string mac, string vendor)
     {
@@ -120,8 +122,11 @@ public sealed class Device : INotifyPropertyChanged
     /// <summary>
     /// Applique une observation (IP source d'un broadcast, champ sender d'une trame ARP…).
     /// Retourne vrai si l'état a changé de manière visible.
+    /// <paramref name="forcedMode"/> : mode imposé par la source d'observation (ex. DHCP
+    /// pour un bail attribué par le mini-serveur intégré) ; le mode DHCP reste ensuite
+    /// sticky : les observations suivantes ne le requalifient pas en « Fixe ».
     /// </summary>
-    public bool ApplyObservation(string? ip)
+    public bool ApplyObservation(string? ip, AddressingMode? forcedMode = null)
     {
         LastSeen = DateTime.Now;
         bool changed = false;
@@ -142,6 +147,16 @@ public sealed class Device : INotifyPropertyChanged
                 changed = true;
             }
             var deduced = DeduceMode(ip);
+            if (forcedMode == AddressingMode.Dhcp)
+            {
+                _modeFromDhcp = true;
+                deduced = AddressingMode.Dhcp;
+            }
+            else if (deduced == AddressingMode.Fixed && _modeFromDhcp)
+            {
+                // Adresse attribuée par notre serveur DHCP : le mode reste « DHCP ».
+                deduced = AddressingMode.Dhcp;
+            }
             if (Mode != deduced)
             {
                 Mode = deduced;

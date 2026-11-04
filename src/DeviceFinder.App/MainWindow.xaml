@@ -39,6 +39,18 @@
                 </DockPanel>
             </Border>
 
+            <!-- Bandeau serveur DHCP actif (avertissement permanent tant qu'il tourne) -->
+            <Border x:Name="DhcpActiveBorder" Margin="0,0,0,4"
+                    Background="#FDEBD0" BorderBrush="#E67E22" BorderThickness="1"
+                    CornerRadius="4" Padding="8,5" Visibility="Collapsed">
+                <DockPanel>
+                    <Button x:Name="DhcpDisableButton" DockPanel.Dock="Right" Content="Désactiver le serveur DHCP"
+                            Padding="12,3" Margin="8,0,0,0" Click="DhcpDisableButton_Click"/>
+                    <TextBlock x:Name="DhcpActiveText" TextWrapping="Wrap" VerticalAlignment="Center"
+                               FontWeight="Bold"/>
+                </DockPanel>
+            </Border>
+
             <!-- Bandeau résidus de session précédente -->
             <Border x:Name="ResidualAliasesBorder"
                     Background="#FDE7E7" BorderBrush="#C0392B" BorderThickness="1"
@@ -64,6 +76,7 @@
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
@@ -192,7 +205,7 @@
                     </GroupBox>
 
                     <!-- Panneau de détail du device sélectionné -->
-                    <GroupBox Grid.Row="0" Grid.RowSpan="3" Grid.Column="2" Margin="8,0,0,0"
+                    <GroupBox Grid.Row="0" Grid.RowSpan="4" Grid.Column="2" Margin="8,0,0,0"
                               Header="Détail du device sélectionné">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel>
@@ -270,6 +283,69 @@
                                            Text="http://—/"/>
                             </StackPanel>
                         </ScrollViewer>
+                    </GroupBox>
+
+                    <!-- Mini-serveur DHCP : attribue une IP aux équipements en attente DHCP -->
+                    <GroupBox Grid.Row="3" Grid.Column="0" Margin="0,10,0,0"
+                              Header="Serveur DHCP — attribuer une IP aux équipements en attente DHCP (désactivé par défaut)">
+                        <StackPanel>
+                            <DockPanel Margin="0,2,0,4">
+                                <Button x:Name="DhcpApplyButton" DockPanel.Dock="Right" Content="Appliquer"
+                                        Padding="12,3" Margin="8,0,0,0" Click="DhcpApplyButton_Click"/>
+                                <CheckBox x:Name="DhcpEnabledCheck" VerticalAlignment="Center"
+                                          Content="Serveur DHCP actif sur la carte sélectionnée"
+                                          Checked="DhcpEnabledCheck_Changed" Unchecked="DhcpEnabledCheck_Changed"/>
+                            </DockPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Début de pool :" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBox x:Name="DhcpPoolStartBox" Width="115" VerticalAlignment="Center"
+                                         KeyDown="DhcpConfigBox_KeyDown" LostFocus="DhcpConfigBox_LostFocus"/>
+                                <TextBlock Text="Fin de pool :" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                                <TextBox x:Name="DhcpPoolEndBox" Width="115" VerticalAlignment="Center"
+                                         KeyDown="DhcpConfigBox_KeyDown" LostFocus="DhcpConfigBox_LostFocus"/>
+                                <TextBlock Text="IP du PC sur ce /24 (passerelle) :" VerticalAlignment="Center"
+                                           Margin="12,0,6,0"/>
+                                <TextBox x:Name="DhcpServerIpBox" Width="115" VerticalAlignment="Center"
+                                         KeyDown="DhcpConfigBox_KeyDown" LostFocus="DhcpConfigBox_LostFocus"/>
+                            </WrapPanel>
+                            <TextBlock Foreground="#888888" TextWrapping="Wrap"
+                                       Text="Par défaut 192.168.99.10 – 192.168.99.20 /24 (sous-réseau volontairement peu utilisé). L'activation pose l'adresse du PC sur ce /24 puis ne répond qu'aux DHCPDISCOVER arrivant sur la carte sélectionnée ; l'équipement reçoit son IP et apparaît dans la liste des devices. Pensez à désactiver le serveur avant de reconnecter le PC à un réseau."/>
+                            <ListView x:Name="DhcpLeasesView" Height="86" Margin="0,4,0,0"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.View>
+                                    <GridView>
+                                        <GridViewColumn Header="Adresse MAC" Width="150">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Mac}" FontWeight="Bold"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="IP attribuée" Width="120">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Ip}"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="État" Width="100">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding State}"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="Expire à" Width="90">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Expires}"/>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                        </StackPanel>
                     </GroupBox>
                 </Grid>
             </TabItem>

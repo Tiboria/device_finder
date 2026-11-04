@@ -50,6 +50,15 @@ public sealed class AppSettings
     /// <summary>IP alias posées par l'application (identifiables, nettoyables).</summary>
     public List<AliasRecord> Aliases { get; set; } = new();
 
+    /// <summary>Première adresse du pool du mini-serveur DHCP (désactivé par défaut).</summary>
+    public string DhcpPoolStart { get; set; } = "192.168.99.10";
+
+    /// <summary>Dernière adresse du pool du mini-serveur DHCP.</summary>
+    public string DhcpPoolEnd { get; set; } = "192.168.99.20";
+
+    /// <summary>IP du PC sur le /24 du pool DHCP : source, passerelle et « server identifier ».</summary>
+    public string DhcpServerIp { get; set; } = "192.168.99.1";
+
     [JsonIgnore] public static string DirectoryPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeviceFinder");
 

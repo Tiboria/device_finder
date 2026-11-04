@@ -23,6 +23,14 @@ public sealed class AliasIpService
     private readonly AppSettings _settings;
     private readonly object _gate = new();
 
+    /// <summary>
+    /// Marqueur tracé dans <see cref="AliasRecord.DeviceMac"/> pour l'adresse IP du
+    /// mini-serveur DHCP posée sur la carte : l'alias reste identifiable et supprimable
+    /// séparément (à la désactivation du serveur), tout en étant couvert par le
+    /// nettoyage global à la fermeture.
+    /// </summary>
+    public const string DhcpMarkerMac = "dhcp-serveur";
+
     public AliasIpService(AppSettings settings)
     {
         _settings = settings;
@@ -241,10 +249,36 @@ public sealed class AliasIpService
     /// <summary>Supprime toutes les IP alias tracées et vide la liste.</summary>
     public void RemoveAllAliases()
     {
+        lock (_gate)
+        {
+            foreach (var record in _settings.Aliases.ToList())
+            {
+                try
+                {
+                    RemoveAlias(record);
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage?.Invoke($"Échec de la suppression de l'alias {record.Ip} : {ex.Message}");
+                }
+            }
+            _settings.Aliases.Clear();
+            _settings.Save();
+        }
+    }
+
+    /// <summary>
+    /// Supprime uniquement les IP alias tracées portant ce marqueur (ex. l'adresse du
+    /// mini-serveur DHCP), sans toucher aux alias posés pour des devices.
+    /// </summary>
+    public void RemoveAliasesWithMac(string markerMac)
+    {
         List<AliasRecord> records;
         lock (_gate)
         {
-            records = _settings.Aliases.ToList();
+            records = _settings.Aliases
+                .Where(r => string.Equals(r.DeviceMac, markerMac, StringComparison.OrdinalIgnoreCase))
+                .ToList();
         }
         foreach (var record in records)
         {
@@ -259,7 +293,8 @@ public sealed class AliasIpService
         }
         lock (_gate)
         {
-            _settings.Aliases.Clear();
+            _settings.Aliases.RemoveAll(r =>
+                string.Equals(r.DeviceMac, markerMac, StringComparison.OrdinalIgnoreCase));
             _settings.Save();
         }
     }

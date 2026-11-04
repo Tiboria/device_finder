@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Net;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -18,6 +19,7 @@ public partial class MainWindow : Window
     private readonly BroadcastListenerService _passiveListener = new();
     private readonly ArpCaptureService _arpCapture = new();
     private readonly ApipaScanService _apipaScan = new();
+    private readonly DhcpServerService _dhcpServer = new();
     private readonly ReachabilityMonitor _monitor;
     private readonly AliasIpService _aliasService;
     private readonly DeviceOpenerService _opener;
@@ -27,6 +29,8 @@ public partial class MainWindow : Window
     private AdapterInfo? _selectedAdapter;
     private bool _suppressAdapterEvents;
     private bool _suppressDetailEvents;
+    private bool _suppressDhcpEvents;
+    private bool _dhcpBusy;
     private bool _openingDevice;
     private bool _probingManual;
     private bool _closing;
@@ -64,9 +68,13 @@ public partial class MainWindow : Window
             }
         });
 
-        _passiveListener.DeviceObservation += OnObservation;
-        _arpCapture.DeviceObservation += OnObservation;
-        _apipaScan.DeviceObservation += OnObservation;
+        _passiveListener.DeviceObservation += (mac, ip) => OnObservation(mac, ip);
+        _arpCapture.DeviceObservation += (mac, ip) => OnObservation(mac, ip);
+        _apipaScan.DeviceObservation += (mac, ip) => OnObservation(mac, ip);
+        // La transaction DHCP révèle la MAC et l'IP attribuée : mode « DHCP » imposé.
+        _dhcpServer.DeviceObservation += (mac, ip) => OnObservation(mac, ip, AddressingMode.Dhcp);
+        _dhcpServer.LeasesChanged += () => Dispatcher.BeginInvoke(UpdateDhcpLeases);
+        _dhcpServer.StatusMessage += msg => Dispatcher.BeginInvoke(() => StatusBar.Text = msg);
         _aliasService.StatusMessage += msg => Dispatcher.BeginInvoke(() => StatusBar.Text = msg);
 
         // Rafraîchit l'affichage « Dernière vue » chaque seconde + progression du scan APIPA
@@ -124,10 +132,16 @@ public partial class MainWindow : Window
               $"{_passiveListener.ResolvedCount} résolu(s), {_passiveListener.UnresolvedCount} sans réponse ARP"
             : "broadcasts : inactifs";
 
-        return $"{adapter} · {capture} · {broadcasts}";
+        string dhcp = _dhcpServer.IsRunning
+            ? $"serveur DHCP : ACTIF ({_dhcpServer.BoundLeases} bail/baux attribué(s), " +
+              $"{_dhcpServer.OffersSent} offer(s), {_dhcpServer.AcksSent} ack(s), " +
+              $"{_dhcpServer.RejectedOtherAdapter} rejeté(s) autre carte, {_dhcpServer.IgnoredOtherServer} autre serveur)"
+            : "serveur DHCP : inactif";
+
+        return $"{adapter} · {capture} · {broadcasts} · {dhcp}";
     }
 
-    private void OnObservation(string mac, string ip)
+    private void OnObservation(string mac, string ip, AddressingMode? forcedMode = null)
     {
         // Appelé depuis les threads d'écoute : le store est thread-safe,
         // les Device notifient l'UI via INotifyPropertyChanged.
@@ -142,7 +156,7 @@ public partial class MainWindow : Window
             }
             // Fusion par MAC : une seule entrée par MAC normalisée, l'IP confirmée la
             // plus récente remplace l'ancienne (qui part dans l'historique).
-            _store.Report(mac, ip);
+            _store.Report(mac, ip, forcedMode);
         }
         catch (Exception ex)
         {
@@ -195,6 +209,8 @@ public partial class MainWindow : Window
         _suppressExternalCheckEvents = true;
         UseExternalBrowserCheck.IsChecked = _settings.UseExternalBrowser;
         _suppressExternalCheckEvents = false;
+
+        LoadDhcpConfig();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -208,6 +224,9 @@ public partial class MainWindow : Window
         _passiveListener.Dispose();
         _arpCapture.Dispose();
         _apipaScan.Dispose();
+        // Le mini-serveur DHCP est coupé automatiquement à la fermeture ;
+        // son adresse (alias marqué) est couverte par le nettoyage ci-dessous.
+        _dhcpServer.Dispose();
         _monitor.Dispose();
         try
         {
@@ -270,6 +289,17 @@ public partial class MainWindow : Window
             return;
         }
         _settings.SelectedAdapterId = _selectedAdapter.Id;
+
+        // Le serveur DHCP écoute sur la carte précédente : il doit être coupé et
+        // relancé explicitement sur la nouvelle (l'utilisateur le réactive d'un clic).
+        if (_dhcpServer.IsRunning)
+        {
+            _dhcpServer.Stop();
+            UncheckDhcpQuiet();
+            _ = Task.Run(() => _aliasService.RemoveAliasesWithMac(AliasIpService.DhcpMarkerMac));
+            UpdateDhcpBanner();
+            UpdateDhcpLeases();
+        }
 
         _passiveListener.Start(_selectedAdapter);
         _apipaScan.Start(_selectedAdapter);
@@ -381,11 +411,15 @@ public partial class MainWindow : Window
     private void RestoreNetworkButton_Click(object sender, RoutedEventArgs e)
     {
         var aliases = _aliasService.GetAliases();
-        string detail = aliases.Count == 0
+        string aliasDetail = aliases.Count == 0
             ? "Aucune IP alias posée par l'application."
             : string.Join("\n", aliases.Select(a => $"• {a.Ip} sur « {a.AdapterName} »"));
+        string dhcpDetail = _dhcpServer.IsRunning
+            ? $"• Serveur DHCP actif sur « {_dhcpServer.AdapterName} » (pool {_dhcpServer.PoolStartText} – {_dhcpServer.PoolEndText})"
+            : "Serveur DHCP : inactif";
         var answer = MessageBox.Show(this,
-            $"Supprimer toutes les IP alias posées par l'application ?\n\n{detail}",
+            $"Restaurer la configuration réseau ?\n\nCe que l'application a posé :\n{aliasDetail}\n{dhcpDetail}\n\n" +
+            "Tout supprimer et couper le serveur DHCP ?",
             "Restaurer la config réseau", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes)
         {
@@ -393,6 +427,10 @@ public partial class MainWindow : Window
         }
         try
         {
+            // Coupe d'abord le serveur DHCP (arrêt des réponses), puis suppression de
+            // tous les alias tracés — l'adresse du serveur en fait partie.
+            _dhcpServer.Stop();
+            UncheckDhcpQuiet();
             _aliasService.RemoveAllAliases();
         }
         catch (Exception ex)
@@ -401,9 +439,299 @@ public partial class MainWindow : Window
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        UpdateDhcpBanner();
+        UpdateDhcpLeases();
         UpdateResidualBanner();
-        StatusBar.Text = "Config réseau restaurée : aucun alias posé par l'application.";
+        StatusBar.Text = "Config réseau restaurée : serveur DHCP coupé, aucun alias posé par l'application.";
     }
+
+    // ---------------------------------------------------------------- Serveur DHCP (option)
+
+    /// <summary>Remplit les champs de configuration DHCP depuis les paramètres.</summary>
+    private void LoadDhcpConfig()
+    {
+        _suppressDhcpEvents = true;
+        try
+        {
+            DhcpPoolStartBox.Text = _settings.DhcpPoolStart;
+            DhcpPoolEndBox.Text = _settings.DhcpPoolEnd;
+            DhcpServerIpBox.Text = _settings.DhcpServerIp;
+        }
+        finally
+        {
+            _suppressDhcpEvents = false;
+        }
+        UpdateDhcpBanner();
+        UpdateDhcpLeases();
+    }
+
+    private void DhcpConfigBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SaveDhcpConfig();
+        }
+    }
+
+    private void DhcpConfigBox_LostFocus(object sender, RoutedEventArgs e) => SaveDhcpConfig();
+
+    /// <summary>Persiste la configuration du pool (elle est revalidée à l'activation).</summary>
+    private void SaveDhcpConfig()
+    {
+        if (_suppressDhcpEvents)
+        {
+            return;
+        }
+        _settings.DhcpPoolStart = (DhcpPoolStartBox.Text ?? "").Trim();
+        _settings.DhcpPoolEnd = (DhcpPoolEndBox.Text ?? "").Trim();
+        _settings.DhcpServerIp = (DhcpServerIpBox.Text ?? "").Trim();
+        _settings.Save();
+    }
+
+    /// <summary>
+    /// Valide la configuration saisie. Le pool et l'IP du PC doivent être dans un même
+    /// /24 (le masque attribué est 255.255.255.0) ; la validation complète (adresses
+    /// réservées, taille, exclusion des IP locales) est déléguée au service.
+    /// </summary>
+    private bool TryGetDhcpConfig(out IPAddress serverIp, out IPAddress poolStart, out IPAddress poolEnd, out string? error)
+    {
+        serverIp = IPAddress.Any;
+        poolStart = IPAddress.Any;
+        poolEnd = IPAddress.Any;
+        error = null;
+        if (!IPAddress.TryParse((DhcpPoolStartBox.Text ?? "").Trim(), out var parsedStart))
+        {
+            error = "Début de pool invalide (ex. 192.168.99.10).";
+            return false;
+        }
+        if (!IPAddress.TryParse((DhcpPoolEndBox.Text ?? "").Trim(), out var parsedEnd))
+        {
+            error = "Fin de pool invalide (ex. 192.168.99.20).";
+            return false;
+        }
+        if (!IPAddress.TryParse((DhcpServerIpBox.Text ?? "").Trim(), out var parsedServer))
+        {
+            error = "IP du PC invalide (ex. 192.168.99.1).";
+            return false;
+        }
+        if (!DhcpServerService.IsValidPool(parsedServer, parsedStart, parsedEnd, out var poolError))
+        {
+            error = poolError;
+            return false;
+        }
+        serverIp = parsedServer;
+        poolStart = parsedStart;
+        poolEnd = parsedEnd;
+        return true;
+    }
+
+    private async void DhcpEnabledCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressDhcpEvents)
+        {
+            return;
+        }
+        if (DhcpEnabledCheck.IsChecked == true)
+        {
+            await EnableDhcpAsync();
+        }
+        else
+        {
+            await DisableDhcpAsync();
+        }
+    }
+
+    /// <summary>« Appliquer » : enregistre la configuration et (re)démarre le serveur si actif.</summary>
+    private async void DhcpApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        SaveDhcpConfig();
+        if (!_dhcpServer.IsRunning)
+        {
+            StatusBar.Text = "Configuration DHCP enregistrée (le serveur est inactif).";
+            return;
+        }
+        // Relance avec la nouvelle configuration.
+        UncheckDhcpQuiet();
+        await DisableDhcpAsync();
+        UncheckDhcpQuiet();
+        _suppressDhcpEvents = true;
+        DhcpEnabledCheck.IsChecked = true;
+        _suppressDhcpEvents = false;
+        await EnableDhcpAsync();
+    }
+
+    private async void DhcpDisableButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_dhcpServer.IsRunning)
+        {
+            return;
+        }
+        UncheckDhcpQuiet();
+        await DisableDhcpAsync();
+    }
+
+    private async Task EnableDhcpAsync()
+    {
+        if (_dhcpBusy || _closing)
+        {
+            return;
+        }
+        if (_selectedAdapter is null)
+        {
+            StatusBar.Text = "Sélectionnez d'abord une carte Ethernet.";
+            UncheckDhcpQuiet();
+            return;
+        }
+        if (!TryGetDhcpConfig(out var serverIp, out var poolStart, out var poolEnd, out var error))
+        {
+            StatusBar.Text = error ?? "Configuration DHCP invalide.";
+            UncheckDhcpQuiet();
+            return;
+        }
+        if (_dhcpServer.IsRunning)
+        {
+            return;
+        }
+
+        _dhcpBusy = true;
+        DhcpEnabledCheck.IsEnabled = false;
+        try
+        {
+            var adapter = _selectedAdapter;
+            StatusBar.Text = $"Préparation du serveur DHCP : pose de {serverIp} sur « {adapter.Name} »…";
+            var ensure = await Task.Run(() => EnsureDhcpServerAddress(adapter, serverIp));
+            switch (ensure)
+            {
+                case DhcpEnsureResult.Cancelled:
+                    StatusBar.Text = "Serveur DHCP non activé (conflit de sous-réseau refusé).";
+                    UncheckDhcpQuiet();
+                    return;
+                case DhcpEnsureResult.Failed:
+                    StatusBar.Text = $"Échec de la pose de l'adresse {serverIp} sur « {adapter.Name} » — serveur DHCP non activé.";
+                    UncheckDhcpQuiet();
+                    return;
+            }
+
+            if (_dhcpServer.Start(adapter, serverIp, poolStart, poolEnd))
+            {
+                StatusBar.Text = $"Serveur DHCP actif sur « {adapter.Name} » — pool {poolStart} – {poolEnd}, " +
+                    $"passerelle {serverIp}. Branchez l'équipement : il reçoit son IP et apparaît dans la liste.";
+            }
+            else
+            {
+                StatusBar.Text = $"Échec du démarrage du serveur DHCP : {_dhcpServer.LastError}";
+                UncheckDhcpQuiet();
+            }
+        }
+        finally
+        {
+            _dhcpBusy = false;
+            DhcpEnabledCheck.IsEnabled = true;
+            UpdateDhcpBanner();
+            UpdateDhcpLeases();
+        }
+    }
+
+    /// <summary>Coupe le serveur et retire son adresse (alias marqué) de la carte.</summary>
+    private async Task DisableDhcpAsync()
+    {
+        if (_dhcpBusy || _closing)
+        {
+            return;
+        }
+        _dhcpBusy = true;
+        DhcpEnabledCheck.IsEnabled = false;
+        try
+        {
+            bool wasRunning = _dhcpServer.IsRunning;
+            _dhcpServer.Stop();
+            await Task.Run(() => _aliasService.RemoveAliasesWithMac(AliasIpService.DhcpMarkerMac));
+            if (wasRunning)
+            {
+                StatusBar.Text = "Serveur DHCP désactivé et son adresse retirée de la carte.";
+            }
+        }
+        finally
+        {
+            _dhcpBusy = false;
+            DhcpEnabledCheck.IsEnabled = true;
+            UpdateDhcpBanner();
+            UpdateDhcpLeases();
+        }
+    }
+
+    private void UncheckDhcpQuiet()
+    {
+        _suppressDhcpEvents = true;
+        try
+        {
+            DhcpEnabledCheck.IsChecked = false;
+        }
+        finally
+        {
+            _suppressDhcpEvents = false;
+        }
+    }
+
+    private enum DhcpEnsureResult
+    {
+        Ok,
+        Cancelled,
+        Failed,
+    }
+
+    /// <summary>
+    /// Garantit que l'IP du PC existe sur la carte sélectionnée (nécessaire pour écouter
+    /// et servir de passerelle) : réutilise l'IP si elle y figure déjà, sinon la pose en
+    /// alias marqué — avec confirmation si le /24 chevauche une autre carte active.
+    /// </summary>
+    private DhcpEnsureResult EnsureDhcpServerAddress(AdapterInfo adapter, IPAddress serverIp)
+    {
+        var text = serverIp.ToString();
+        if (adapter.Ipv4Addresses.Any(ip => ip.Equals(serverIp)))
+        {
+            return DhcpEnsureResult.Ok;
+        }
+        if (_aliasService.GetAliases().Any(a =>
+                a.Ip == text && string.Equals(a.AdapterId, adapter.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            return DhcpEnsureResult.Ok;
+        }
+
+        if (NetworkAdapterService.HasSubnetConflictOnOtherAdapter(adapter.Id, serverIp, out var conflict))
+        {
+            bool go = MessageBox.Show(this,
+                $"Conflit de sous-réseau détecté :\n{conflict}\n\n" +
+                $"Activer quand même le serveur DHCP (adresse {serverIp}) sur « {adapter.Name} » ?",
+                "Conflit de sous-réseau", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+            if (!go)
+            {
+                return DhcpEnsureResult.Cancelled;
+            }
+        }
+
+        return _aliasService.AddAlias(adapter, text, AliasIpService.DhcpMarkerMac, verify: true)
+            ? DhcpEnsureResult.Ok
+            : DhcpEnsureResult.Failed;
+    }
+
+    /// <summary>Bandeau d'avertissement permanent tant que le serveur DHCP tourne.</summary>
+    private void UpdateDhcpBanner()
+    {
+        if (!_dhcpServer.IsRunning)
+        {
+            DhcpActiveBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+        DhcpActiveBorder.Visibility = Visibility.Visible;
+        DhcpActiveText.Text =
+            $"Serveur DHCP actif sur « {_dhcpServer.AdapterName} » — " +
+            $"pool {_dhcpServer.PoolStartText} – {_dhcpServer.PoolEndText}, passerelle {_dhcpServer.ServerIpText}. " +
+            "Pense à le désactiver avant de te reconnecter à un réseau.";
+    }
+
+    private void UpdateDhcpLeases() => DhcpLeasesView.ItemsSource = _dhcpServer.GetLeaseViews();
 
     // ---------------------------------------------------------------- Liste et panneau de détail
 
@@ -473,7 +801,8 @@ public partial class MainWindow : Window
             var alias = _aliasService.GetAliases()
                 .FirstOrDefault(a => string.Equals(a.DeviceMac, device.Mac, StringComparison.OrdinalIgnoreCase))
                 ?? _aliasService.GetAliases().FirstOrDefault(a =>
-                    a.Ip is not null && device.CurrentIp is not null
+                    a.DeviceMac != AliasIpService.DhcpMarkerMac
+                    && a.Ip is not null && device.CurrentIp is not null
                     && a.Ip.Split('.').Take(3).SequenceEqual(device.CurrentIp.Split('.').Take(3)));
             DetailAlias.Text = alias?.Ip ?? "aucune";
 

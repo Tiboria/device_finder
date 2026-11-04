@@ -1,0 +1,688 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace DeviceFinder.App.Services;
+
+/// <summary>État d'un bail attribué par le serveur DHCP intégré.</summary>
+public enum DhcpLeaseState
+{
+    /// <summary>Une OFFER a été envoyée, le client n'a pas encore confirmé (DHCPREQUEST).</summary>
+    Offered,
+    /// <summary>Le client a confirmé (ACK envoyé) : l'adresse est en usage.</summary>
+    Bound,
+}
+
+/// <summary>Ligne de bail affichée dans l'interface.</summary>
+public sealed record DhcpLeaseView(string Mac, string Ip, string State, string Expires);
+
+/// <summary>
+/// Mini-serveur DHCP intégré (option activable/désactivable, désactivé par défaut).
+/// Répond UNIQUEMENT aux DHCPDISCOVER arrivant sur la carte Ethernet sélectionnée :
+/// le socket est lié à l'IP du serveur sur cette carte (posée en alias par l'app,
+/// tracée avec le marqueur <see cref="AliasIpService.DhcpMarkerMac"/> et donc
+/// nettoyée comme toute IP alias) et chaque datagramme est filtré par IP_PKTINFO
+/// sur l'index de la carte d'arrivée. Le pool /24 est configurable ; la passerelle
+/// attribuée est l'IP du PC dans ce même /24. La transaction DHCP (OFFER puis ACK)
+/// révèle directement la MAC du client et l'IP attribuée : le couple est remonté
+/// via <see cref="DeviceObservation"/> pour nourrir la liste des devices.
+/// Les réponses sont envoyées en broadcast dirigé vers le /24 du pool
+/// (ex. 192.168.99.255) : le datagramme sort ainsi forcément par la carte qui
+/// porte le sous-réseau, jamais par la route par défaut (WiFi, VPN…).
+/// </summary>
+public sealed class DhcpServerService : IDisposable
+{
+    private const int DhcpServerPort = 67;
+    private const int DhcpClientPort = 68;
+    /// <summary>Durée du bail attribué.</summary>
+    private const int LeaseSeconds = 3600;
+    /// <summary>Une OFFER non confirmée par un DHCPREQUEST est libérée après ce délai.</summary>
+    private const int OfferHoldSeconds = 60;
+    public const int MaxPoolSize = 128;
+    /// <summary>IP_PKTINFO (option Windows) : index de la carte d'arrivée du datagramme.</summary>
+    private const SocketOptionName IpPktInfo = (SocketOptionName)19;
+
+    private sealed class DhcpPacket
+    {
+        public required byte[] Raw { get; init; }
+        public required byte HType { get; init; }
+        public required byte HLen { get; init; }
+        public required string Mac { get; init; }
+        public required IPAddress ClientAddress { get; init; }   // ciaddr
+        public required IPAddress OfferedAddress { get; init; }  // yiaddr (reçu : sans objet)
+        public required IPAddress RelayAddress { get; init; }    // giaddr
+        /// <summary>Option 53 : 1 = DISCOVER, 3 = REQUEST, 4 = DECLINE, 7 = RELEASE.</summary>
+        public byte MessageType { get; set; }
+        /// <summary>Option 50 : IP demandée par le client.</summary>
+        public IPAddress? RequestedIp { get; set; }
+        /// <summary>Option 54 : serveur choisi par le client (SELECTING).</summary>
+        public IPAddress? ServerId { get; set; }
+    }
+
+    private sealed class DhcpLease
+    {
+        public required string Mac { get; init; }
+        public required IPAddress Ip { get; init; }
+        public DhcpLeaseState State { get; set; }
+        public DateTime ExpiresUtc { get; set; }
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, DhcpLease> _leases = new(StringComparer.OrdinalIgnoreCase);
+    private Socket? _socket;
+    private CancellationTokenSource? _cts;
+    private uint _ifIndex;
+    private uint _ipv4Index;
+    private IPAddress? _serverIp;
+    private IPAddress? _poolStart;
+    private IPAddress? _poolEnd;
+    private IPAddress? _poolBroadcast;
+
+    private long _discoversSeen;
+    private long _offersSent;
+    private long _requestsSeen;
+    private long _acksSent;
+    private long _naksSent;
+    private long _rejectedOtherAdapter;
+    private long _ignoredOtherServer;
+
+    /// <summary>(MAC au format AA:BB:CC:DD:EE:FF, IP attribuée) — levée à l'OFFER puis à l'ACK.</summary>
+    public event Action<string, string>? DeviceObservation;
+
+    /// <summary>Levée quand la liste des baux change (ajout, ACK, expiration).</summary>
+    public event Action? LeasesChanged;
+
+    /// <summary>Messages d'état (transactions DHCP, pool épuisé…).</summary>
+    public event Action<string>? StatusMessage;
+
+    public bool IsRunning { get; private set; }
+    public string? LastError { get; private set; }
+    public string? AdapterName { get; private set; }
+    public string? ServerIpText { get; private set; }
+    public string? PoolStartText { get; private set; }
+    public string? PoolEndText { get; private set; }
+
+    public long DiscoversSeen => Interlocked.Read(ref _discoversSeen);
+    public long OffersSent => Interlocked.Read(ref _offersSent);
+    public long RequestsSeen => Interlocked.Read(ref _requestsSeen);
+    public long AcksSent => Interlocked.Read(ref _acksSent);
+    public long NaksSent => Interlocked.Read(ref _naksSent);
+    public long RejectedOtherAdapter => Interlocked.Read(ref _rejectedOtherAdapter);
+    public long IgnoredOtherServer => Interlocked.Read(ref _ignoredOtherServer);
+
+    /// <summary>Bails actuellement actifs (OFFER non confirmée exclue après purge).</summary>
+    public int BoundLeases
+    {
+        get
+        {
+            lock (_gate)
+            {
+                PurgeExpiredUnsafe();
+                return _leases.Values.Count(l => l.State == DhcpLeaseState.Bound);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Démarre le serveur sur la carte donnée. <paramref name="serverIp"/> doit déjà être
+    /// présente sur la carte (l'appelant la pose en alias si nécessaire) : c'est elle qui
+    /// sert d'adresse source, de passerelle et de « server identifier ».
+    /// </summary>
+    public bool Start(AdapterInfo adapter, IPAddress serverIp, IPAddress poolStart, IPAddress poolEnd)
+    {
+        Stop();
+        if (!IsValidPool(serverIp, poolStart, poolEnd, out var error))
+        {
+            LastError = error;
+            return false;
+        }
+
+        Socket socket;
+        try
+        {
+            socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Broadcast, true);
+            socket.SetSocketOption(SocketOptionLevel.IP, IpPktInfo, true);
+            socket.Bind(new IPEndPoint(serverIp, DhcpServerPort));
+        }
+        catch (Exception ex)
+        {
+            LastError = $"port {DhcpServerPort} indisponible sur {serverIp} ({ex.Message}) — " +
+                "un autre serveur DHCP (partage de connexion Windows, box…) est-il déjà actif ?";
+            return false;
+        }
+
+        var poolBytes = poolStart.GetAddressBytes();
+        _serverIp = serverIp;
+        _poolStart = poolStart;
+        _poolEnd = poolEnd;
+        _poolBroadcast = new IPAddress(new byte[] { poolBytes[0], poolBytes[1], poolBytes[2], 255 });
+        _ifIndex = adapter.InterfaceIndex;
+        _ipv4Index = adapter.Ipv4Index;
+        AdapterName = adapter.Name;
+        ServerIpText = serverIp.ToString();
+        PoolStartText = poolStart.ToString();
+        PoolEndText = poolEnd.ToString();
+
+        _cts = new CancellationTokenSource();
+        _socket = socket;
+        StartReceiveLoop(socket, _cts.Token);
+        IsRunning = true;
+        LastError = null;
+        return true;
+    }
+
+    public void Stop()
+    {
+        _cts?.Cancel();
+        try
+        {
+            _socket?.Close();
+        }
+        catch
+        {
+            // déjà fermée
+        }
+        _socket = null;
+        _cts?.Dispose();
+        _cts = null;
+        IsRunning = false;
+        bool hadLeases;
+        lock (_gate)
+        {
+            hadLeases = _leases.Count > 0;
+            _leases.Clear();
+        }
+        if (hadLeases)
+        {
+            LeasesChanged?.Invoke();
+        }
+    }
+
+    public void Dispose() => Stop();
+
+    /// <summary>Baux actifs, triés par IP (purge des expirés).</summary>
+    public IReadOnlyList<DhcpLeaseView> GetLeaseViews()
+    {
+        lock (_gate)
+        {
+            PurgeExpiredUnsafe();
+            return _leases.Values
+                .OrderBy(l => NetworkAdapterService.ToUint(l.Ip))
+                .Select(l => new DhcpLeaseView(
+                    l.Mac,
+                    l.Ip.ToString(),
+                    l.State == DhcpLeaseState.Bound ? "Attribuée" : "Offerte",
+                    l.ExpiresUtc.ToLocalTime().ToString("HH:mm:ss")))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Valide la configuration du pool : même /24 pour le pool et l'IP du serveur,
+    /// début ≤ fin, taille raisonnable, adresse réseau/broadcast exclues, IP du PC
+    /// hors du pool, aucune IP locale du PC dans le pool.
+    /// </summary>
+    public static bool IsValidPool(IPAddress serverIp, IPAddress start, IPAddress end, out string? error)
+    {
+        error = null;
+        var s = start.GetAddressBytes();
+        var e = end.GetAddressBytes();
+        var sv = serverIp.GetAddressBytes();
+        if (s[3] is 0 or 255 || e[3] is 0 or 255 || sv[3] is 0 or 255)
+        {
+            error = "Les adresses réseau (.0) et de broadcast (.255) sont réservées.";
+            return false;
+        }
+        if (s[0] != e[0] || s[1] != e[1] || s[2] != e[2]
+            || s[0] != sv[0] || s[1] != sv[1] || s[2] != sv[2])
+        {
+            error = "Le pool et l'IP du PC doivent être dans un même sous-réseau /24.";
+            return false;
+        }
+        uint su = NetworkAdapterService.ToUint(start);
+        uint eu = NetworkAdapterService.ToUint(end);
+        uint vu = NetworkAdapterService.ToUint(serverIp);
+        if (su > eu)
+        {
+            error = "Le début du pool doit précéder la fin.";
+            return false;
+        }
+        long size = eu - su + 1;
+        if (size > MaxPoolSize)
+        {
+            error = $"Pool trop grand : {size} adresses (maximum {MaxPoolSize}).";
+            return false;
+        }
+        if (vu >= su && vu <= eu)
+        {
+            error = $"L'IP du PC ({serverIp}) doit être en dehors du pool {start} – {end}.";
+            return false;
+        }
+        for (uint ip = su; ip <= eu; ip++)
+        {
+            var text = new IPAddress(ip).ToString();
+            if (LocalHostFilter.IsLocalIp(text))
+            {
+                error = $"{text} est une adresse du PC local : le pool ne doit pas la contenir.";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- Réception
+
+    private void StartReceiveLoop(Socket socket, CancellationToken token)
+    {
+        _ = Task.Run(async () =>
+        {
+            var buffer = new byte[1024];
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    var result = await socket.ReceiveMessageFromAsync(
+                        new ArraySegment<byte>(buffer), SocketFlags.None,
+                        new IPEndPoint(IPAddress.Any, 0));
+                    // Ciblage strict : ne traiter que les datagrammes arrivés sur la
+                    // carte sélectionnée (même double index que l'écoute des broadcasts).
+                    var arrival = (uint)result.PacketInformation.Interface;
+                    if (arrival != 0 && arrival != _ifIndex && arrival != _ipv4Index)
+                    {
+                        Interlocked.Increment(ref _rejectedOtherAdapter);
+                        continue;
+                    }
+                    var data = new byte[result.ReceivedBytes];
+                    Array.Copy(buffer, data, result.ReceivedBytes);
+                    HandleDatagram(data);
+                }
+                catch (SocketException) when (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"DHCP: réception : {ex.Message}");
+                    if (token.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                }
+            }
+        }, token);
+    }
+
+    private void HandleDatagram(byte[] data)
+    {
+        var packet = TryParse(data);
+        if (packet is null || packet.MessageType is not ((byte)1 or 3 or 4 or 7))
+        {
+            return;
+        }
+        // Jamais le PC lui-même, jamais un client derrière un relais (liaison directe).
+        if (LocalHostFilter.IsLocalMac(packet.Mac) || !packet.RelayAddress.Equals(IPAddress.Any))
+        {
+            return;
+        }
+        switch (packet.MessageType)
+        {
+            case 1: // DHCPDISCOVER
+                Interlocked.Increment(ref _discoversSeen);
+                HandleDiscover(packet);
+                break;
+            case 3: // DHCPREQUEST
+                Interlocked.Increment(ref _requestsSeen);
+                HandleRequest(packet);
+                break;
+            case 4: // DHCPDECLINE : le client a détecté un conflit sur l'offre
+                HandleReleaseLike(packet, "DECLINE");
+                break;
+            case 7: // DHCPRELEASE : le client libère son bail
+                HandleReleaseLike(packet, "RELEASE");
+                break;
+        }
+    }
+
+    private void HandleDiscover(DhcpPacket packet)
+    {
+        var ip = AllocateIp(packet);
+        if (ip is null)
+        {
+            StatusMessage?.Invoke($"DHCP : DISCOVER de {packet.Mac} ignoré — pool {_poolStart} – {_poolEnd} épuisé.");
+            return;
+        }
+        Interlocked.Increment(ref _offersSent);
+        SendReply(packet, messageType: 2, yiaddr: ip);
+        DeviceObservation?.Invoke(packet.Mac, ip.ToString());
+        StatusMessage?.Invoke($"DHCP : OFFER {ip} → {packet.Mac} (en attente de confirmation du client).");
+        LeasesChanged?.Invoke();
+    }
+
+    private void HandleRequest(DhcpPacket packet)
+    {
+        // Sélection pour un autre serveur DHCP : ne pas interférer.
+        if (packet.ServerId is not null && !packet.ServerId.Equals(_serverIp))
+        {
+            Interlocked.Increment(ref _ignoredOtherServer);
+            return;
+        }
+        var requested = packet.RequestedIp
+            ?? (!packet.ClientAddress.Equals(IPAddress.Any) ? packet.ClientAddress : null);
+        DhcpLease? lease;
+        lock (_gate)
+        {
+            PurgeExpiredUnsafe();
+            _leases.TryGetValue(packet.Mac, out lease);
+        }
+        if (lease is not null && requested is not null && lease.Ip.Equals(requested))
+        {
+            // Confirmation d'une OFFER ou renouvellement : ACK.
+            lock (_gate)
+            {
+                lease.State = DhcpLeaseState.Bound;
+                lease.ExpiresUtc = DateTime.UtcNow.AddSeconds(LeaseSeconds);
+            }
+            Interlocked.Increment(ref _acksSent);
+            SendReply(packet, messageType: 5, yiaddr: lease.Ip);
+            DeviceObservation?.Invoke(packet.Mac, lease.Ip.ToString());
+            StatusMessage?.Invoke($"DHCP : ACK {lease.Ip} → {packet.Mac} — adresse attribuée.");
+            LeasesChanged?.Invoke();
+        }
+        else
+        {
+            // Demande sans offre correspondante (bail expiré, autre serveur) :
+            // NAK pour que le client reparte sur un DHCPDISCOVER propre.
+            lock (_gate)
+            {
+                if (lease is not null)
+                {
+                    _leases.Remove(packet.Mac);
+                }
+            }
+            Interlocked.Increment(ref _naksSent);
+            SendReply(packet, messageType: 6, yiaddr: IPAddress.Any);
+            StatusMessage?.Invoke($"DHCP : NAK envoyé à {packet.Mac} (aucune offre correspondante).");
+            LeasesChanged?.Invoke();
+        }
+    }
+
+    private void HandleReleaseLike(DhcpPacket packet, string kind)
+    {
+        bool removed;
+        lock (_gate)
+        {
+            PurgeExpiredUnsafe();
+            removed = _leases.Remove(packet.Mac);
+        }
+        if (removed)
+        {
+            StatusMessage?.Invoke($"DHCP : {kind} de {packet.Mac} — bail libéré.");
+            LeasesChanged?.Invoke();
+        }
+    }
+
+    // ---------------------------------------------------------------- Allocation
+
+    /// <summary>
+    /// Choisis l'adresse à offrir : bail existant réutilisé tel quel (OFFER non
+    /// confirmée, re-DISCOVER ou renouvellement — le client détient déjà l'adresse,
+    /// aucun contrôle de conflit : c'est lui qui répondrait à l'ARP), sinon IP
+    /// demandée par le client si elle est libre, sinon première adresse libre du
+    /// pool. « Libre » = pas déjà allouée à une autre MAC, pas une IP locale et
+    /// personne ne répond à un SendARP depuis l'IP du serveur.
+    /// </summary>
+    private IPAddress? AllocateIp(DhcpPacket packet)
+    {
+        lock (_gate)
+        {
+            PurgeExpiredUnsafe();
+            if (_leases.TryGetValue(packet.Mac, out var existing))
+            {
+                existing.ExpiresUtc = DateTime.UtcNow.AddSeconds(OfferHoldSeconds);
+                return existing.Ip;
+            }
+        }
+
+        // Allocation nouvelle : honorer l'IP demandée (option 50) si elle est libre.
+        if (packet.RequestedIp is not null && IsInPool(packet.RequestedIp)
+            && !IsLeased(packet.RequestedIp) && IsFreeOnLink(packet.RequestedIp))
+        {
+            CommitOffer(packet.Mac, packet.RequestedIp);
+            return packet.RequestedIp;
+        }
+
+        // Sinon : balayer le pool et prendre la première adresse réellement libre.
+        uint su = NetworkAdapterService.ToUint(_poolStart!);
+        uint eu = NetworkAdapterService.ToUint(_poolEnd!);
+        for (uint u = su; u <= eu; u++)
+        {
+            var ip = new IPAddress(u);
+            lock (_gate)
+            {
+                PurgeExpiredUnsafe();
+                if (IsLeasedUnsafe(ip))
+                {
+                    continue;
+                }
+            }
+            if (!IsFreeOnLink(ip))
+            {
+                continue;
+            }
+            CommitOffer(packet.Mac, ip);
+            return ip;
+        }
+        return null;
+    }
+
+    private bool IsLeased(IPAddress ip)
+    {
+        lock (_gate)
+        {
+            PurgeExpiredUnsafe();
+            return IsLeasedUnsafe(ip);
+        }
+    }
+
+    private void CommitOffer(string mac, IPAddress ip)
+    {
+        lock (_gate)
+        {
+            _leases[mac] = new DhcpLease
+            {
+                Mac = mac,
+                Ip = ip,
+                State = DhcpLeaseState.Offered,
+                ExpiresUtc = DateTime.UtcNow.AddSeconds(OfferHoldSeconds),
+            };
+        }
+    }
+
+    private bool IsInPool(IPAddress ip)
+    {
+        uint u = NetworkAdapterService.ToUint(ip);
+        return u >= NetworkAdapterService.ToUint(_poolStart!) && u <= NetworkAdapterService.ToUint(_poolEnd!);
+    }
+
+    private bool IsLeasedUnsafe(IPAddress ip) => _leases.Values.Any(l => l.Ip.Equals(ip));
+
+    /// <summary>Personne d'autre ne possède l'adresse : pas locale + aucun répondant ARP.</summary>
+    private bool IsFreeOnLink(IPAddress ip)
+    {
+        var text = ip.ToString();
+        if (LocalHostFilter.IsLocalIp(text) || ip.Equals(_serverIp))
+        {
+            return false;
+        }
+        return SendArpResolver.TryResolve(ip, _serverIp) is null;
+    }
+
+    private void PurgeExpiredUnsafe()
+    {
+        var now = DateTime.UtcNow;
+        var expired = _leases.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key).ToList();
+        foreach (var mac in expired)
+        {
+            _leases.Remove(mac);
+        }
+    }
+
+    // ---------------------------------------------------------------- Émission
+
+    /// <summary>
+    /// Construit et envoie la réponse (OFFER/ACK/NAK) en broadcast dirigé vers le /24
+    /// du pool : le datagramme sort par la carte qui porte le sous-réseau (l'alias du
+    /// serveur), jamais par la route par défaut.
+    /// </summary>
+    private void SendReply(DhcpPacket request, byte messageType, IPAddress yiaddr)
+    {
+        var socket = _socket;
+        if (socket is null || !IsRunning)
+        {
+            return;
+        }
+        var reply = new byte[300];
+        reply[0] = 2;                     // BOOTREPLY
+        reply[1] = request.HType;
+        reply[2] = request.HLen;
+        Array.Copy(request.Raw, 4, reply, 4, 4);   // xid
+        Array.Copy(request.Raw, 10, reply, 10, 2); // flags
+        CopyAddress(yiaddr, reply, 16);            // yiaddr
+        CopyAddress(_serverIp!, reply, 20);        // siaddr = serveur
+        CopyAddress(request.RelayAddress, reply, 24);
+        Array.Copy(request.Raw, 28, reply, 28, 16); // chaddr
+        reply[236] = 0x63;
+        reply[237] = 0x82;
+        reply[238] = 0x53;
+        reply[239] = 0x99;
+
+        var options = new List<byte>();
+        AppendOption(options, 53, messageType);
+        AppendOption(options, 54, _serverIp!.GetAddressBytes()); // server identifier
+        if (messageType is 2 or 5) // OFFER / ACK : paramètres complets
+        {
+            AppendOption(options, 51, ToNetworkBytes((uint)LeaseSeconds)); // durée du bail
+            AppendOption(options, 1, new byte[] { 255, 255, 255, 0 });     // masque /24
+            AppendOption(options, 3, _serverIp.GetAddressBytes());         // passerelle = IP du PC
+            AppendOption(options, 58, ToNetworkBytes((uint)(LeaseSeconds / 2)));       // T1
+            AppendOption(options, 59, ToNetworkBytes((uint)(LeaseSeconds * 7 / 8)));   // T2
+            AppendOption(options, 28, _poolBroadcast!.GetAddressBytes());  // broadcast du /24
+        }
+        options.Add(255); // fin des options
+        var used = Math.Min(options.Count, reply.Length - 240);
+        for (int i = 0; i < used; i++)
+        {
+            reply[240 + i] = options[i];
+        }
+
+        try
+        {
+            socket.SendTo(reply, new IPEndPoint(_poolBroadcast!, DhcpClientPort));
+        }
+        catch (Exception ex)
+        {
+            StatusMessage?.Invoke($"DHCP : échec de l'envoi de la réponse ({ex.Message}).");
+        }
+    }
+
+    private static void CopyAddress(IPAddress address, byte[] target, int offset)
+    {
+        var bytes = address.GetAddressBytes();
+        target[offset] = bytes[0];
+        target[offset + 1] = bytes[1];
+        target[offset + 2] = bytes[2];
+        target[offset + 3] = bytes[3];
+    }
+
+    private static void AppendOption(List<byte> options, byte type, params byte[] data)
+    {
+        options.Add(type);
+        options.Add((byte)data.Length);
+        options.AddRange(data);
+    }
+
+    private static byte[] ToNetworkBytes(uint value)
+    {
+        var bytes = BitConverter.GetBytes(value);
+        Array.Reverse(bytes); // big-endian
+        return bytes;
+    }
+
+    // ---------------------------------------------------------------- Analyse des paquets
+
+    private static DhcpPacket? TryParse(byte[] data)
+    {
+        if (data.Length < 240)
+        {
+            return null;
+        }
+        // Paquet BOOTREQUEST IPv4/Ethernet avec cookie DHCP uniquement.
+        if (data[0] != 1 || data[1] != 1 || data[2] != 6)
+        {
+            return null;
+        }
+        if (data[236] != 0x63 || data[237] != 0x82 || data[238] != 0x53 || data[239] != 0x99)
+        {
+            return null;
+        }
+        var mac = string.Join(":", Enumerable.Range(0, 6).Select(i => data[28 + i].ToString("X2")));
+        if (mac == "00:00:00:00:00:00")
+        {
+            return null;
+        }
+        var packet = new DhcpPacket
+        {
+            Raw = data,
+            HType = data[1],
+            HLen = data[2],
+            Mac = mac,
+            ClientAddress = new IPAddress(data[12..16]),  // ciaddr
+            OfferedAddress = new IPAddress(data[16..20]), // yiaddr
+            RelayAddress = new IPAddress(data[24..28]),   // giaddr
+        };
+
+        int i = 240;
+        while (i < data.Length)
+        {
+            var option = data[i];
+            if (option == 0)
+            {
+                i++;
+                continue;
+            }
+            if (option == 255)
+            {
+                break;
+            }
+            if (i + 1 >= data.Length)
+            {
+                break;
+            }
+            var length = data[i + 1];
+            if (i + 2 + length > data.Length)
+            {
+                break;
+            }
+            switch (option)
+            {
+                case 53 when length >= 1:
+                    packet.MessageType = data[i + 2];
+                    break;
+                case 50 when length == 4:
+                    packet.RequestedIp = new IPAddress(data[(i + 2)..(i + 6)]);
+                    break;
+                case 54 when length == 4:
+                    packet.ServerId = new IPAddress(data[(i + 2)..(i + 6)]);
+                    break;
+            }
+            i += 2 + length;
+        }
+        return packet;
+    }
+}

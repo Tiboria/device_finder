@@ -25,7 +25,8 @@ public sealed class DeviceStore
 
     /// <param name="mac">MAC au format AA:BB:CC:DD:EE:FF ou AABBCCDDEEFF.</param>
     /// <param name="ip">IP source observée, éventuellement nulle ou 0.0.0.0 (probe ARP).</param>
-    public void Report(string mac, string? ip)
+    /// <param name="forcedMode">Mode d'adressage imposé par la source (ex. bail du mini-serveur DHCP).</param>
+    public void Report(string mac, string? ip, AddressingMode? forcedMode = null)
     {
         var key = NormalizeMac(mac);
         if (key is null)
@@ -48,7 +49,7 @@ public sealed class DeviceStore
             {
                 added = false;
             }
-            changed = device.ApplyObservation(ip);
+            changed = device.ApplyObservation(ip, forcedMode);
         }
 
         if (added)

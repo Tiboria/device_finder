@@ -108,7 +108,34 @@ jamais un prérequis.
     broadcasts (reçus/rejetés/résolus). Un incident muet n'est plus possible.
 - Icône applicative : `app.ico` embarquée (icône de l'exécutable via
   `<ApplicationIcon>` et icône de la fenêtre principale).
-- Étape 4 : mini-serveur DHCP optionnel.
+- **Étape 4 — réalisée, en test : mini-serveur DHCP optionnel (désactivé par défaut)** :
+  - panneau dédié dans l'onglet Détection : case d'activation, pool configurable
+    (par défaut 192.168.99.10 – 192.168.99.20 /24, sous-réseau volontairement peu
+    utilisé) et IP du PC sur ce /24 (192.168.99.1 par défaut), persistés dans les
+    paramètres ;
+  - à l'activation : pose automatique de l'IP du PC sur la carte sélectionnée en
+    alias marqué (même robustesse que les alias de device : SendARP, vérification
+    DAD, confirmation en cas de conflit de sous-réseau avec une autre carte active) ;
+  - le serveur (UDP 67) ne répond **qu'aux DHCPDISCOVER arrivés sur la carte
+    sélectionnée** (socket lié à l'IP du serveur + filtre IP_PKTINFO sur l'index de
+    la carte d'arrivée, comme l'écoute des broadcasts) ; les réponses (OFFER/ACK/NAK)
+    partent en broadcast dirigé vers le /24 du pool : elles sortent forcément par
+    la carte qui porte le sous-réseau, jamais par la route par défaut (WiFi/VPN) ;
+  - transaction DHCP complète : OFFER (honore l'IP demandée si elle est libre),
+    REQUEST/ACK (bail 1 h, T1/T2), NAK, DECLINE/RELEASE ; adresse d'offre choisie
+    comme la première libre du pool (pas déjà allouée, pas une IP locale, aucun
+    répondant SendARP) ; bail par MAC, OFFER non confirmée libérée après 60 s ;
+  - la transaction révèle la MAC et l'IP attribuée : l'équipement apparaît dans la
+    liste avec le mode « DHCP » (sticky : les observations ARP suivantes ne le
+    requalifient pas en « Fixe ») ; la passerelle attribuée est l'IP du PC ;
+  - bandeau d'avertissement permanent en haut de la fenêtre tant que le serveur
+    tourne (« Serveur DHCP actif sur « carte »… ») avec bouton de désactivation ;
+  - coupe automatique à la fermeture et au changement de carte ; l'adresse du
+    serveur est un alias tracé : le nettoyage à la fermeture, la détection de
+    résidus au démarrage et le bouton « Restaurer la config réseau » (qui affiche
+    aussi l'état DHCP on/off) la couvrent ;
+  - liste des baux en temps réel (MAC, IP, Offerte/Attribuée, expiration) et
+    compteurs permanents dans la barre de statut.
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
 ## Architecture
@@ -133,6 +160,7 @@ DeviceFinder.sln
         ├── ApipaScanService.cs      # balayage ARP périodique du 169.254.0.0/16
         ├── LocalHostFilter.cs       # exclusion de la machine locale (MAC/IP, toutes cartes)
         ├── ManualProbeService.cs    # mode IP manuelle : parsing de plage + sonde ping/SendARP
+        ├── DhcpServerService.cs     # mini-serveur DHCP : OFFER/ACK/NAK, baux par MAC, pool configurable
         ├── ReachabilityMonitor.cs   # ping ICMP toutes les 5 s par device
         └── DeviceOpenerService.cs   # ouverture navigateur + logique d'alias
 ```
