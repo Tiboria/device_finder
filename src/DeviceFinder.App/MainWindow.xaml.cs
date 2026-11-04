@@ -88,6 +88,8 @@ public partial class MainWindow : Window
                 device.OnPropertyChangedExternal(nameof(Device.LastSeenText));
             }
             CaptureStatusText.Text = BuildDetectionStatus();
+            DhcpCompactStatus.Text = BuildDhcpCompactStatus();
+            DhcpDetailedStatus.Text = BuildDhcpDetailedStatus();
             ApipaStatusText.Text = _apipaScan.IsRunning
                 ? $"Scan APIPA : {_apipaScan.ProgressPercent} % — {FormatDuration(_apipaScan.Elapsed)}"
                 : "";
@@ -132,11 +134,42 @@ public partial class MainWindow : Window
               $"{_passiveListener.ResolvedCount} résolu(s), {_passiveListener.UnresolvedCount} sans réponse ARP"
             : "broadcasts : inactifs";
 
-        // Segment DHCP complet, jamais tronqué : chaque comptable de la chaîne
-        // réception → parse → tri → OFFER doit être visible (exigence : aucun
-        // chemin muet). Ligne dédiée, la barre de statut passe sur deux lignes.
-        string dhcp = _dhcpServer.IsRunning
-            ? $"serveur DHCP : ACTIF (port 67) — datagrammes reçus {_dhcpServer.DatagramsSeen}, " +
+        return $"{adapter} · {capture} · {broadcasts}";
+    }
+
+    /// <summary>
+    /// Ligne DHCP compacte de la barre de statut (par défaut) : état, nombre de baux,
+    /// dernière activité. Les compteurs détaillés vivent dans
+    /// <see cref="BuildDhcpDetailedStatus"/>, affichés uniquement si la ligne est dépliée.
+    /// </summary>
+    private string BuildDhcpCompactStatus()
+    {
+        if (!_dhcpServer.IsRunning)
+        {
+            int stopped = _dhcpServer.GetLeaseViews().Count;
+            return stopped > 0
+                ? $"DHCP : INACTIF · {stopped} bail(s) de la session en table (marqués « serveur arrêté ») — l'équipement garde son IP jusqu'à expiration du bail."
+                : "DHCP : inactif.";
+        }
+        string activity = _dhcpServer.LastActivityUtc is { } last
+            ? $"dernière activité il y a {Math.Max(0, (int)(DateTime.UtcNow - last).TotalSeconds)} s"
+            : "aucune activité reçue";
+        return $"DHCP : ACTIF · {_dhcpServer.BoundLeases} bail(s) · {activity}";
+    }
+
+    /// <summary>
+    /// Ligne DHCP détaillée (version dépliée) : chaque compteur de la chaîne
+    /// réception → parse → tri → OFFER doit être visible (exigence : aucun
+    /// chemin muet) — aucun compteur supprimé par la version compacte.
+    /// </summary>
+    private string BuildDhcpDetailedStatus()
+    {
+        if (!_dhcpServer.IsRunning)
+        {
+            return "serveur DHCP : inactif.";
+        }
+        return $"serveur DHCP : ACTIF (port 67) — bail {FormatLeaseSeconds(_dhcpServer.LeaseSeconds)}, " +
+              $"datagrammes reçus {_dhcpServer.DatagramsSeen}, " +
               $"DISCOVER reçus {_dhcpServer.DiscoversSeen}, OFFER émis {_dhcpServer.OffersSent}, " +
               $"OFFER non confirmées {_dhcpServer.UnconfirmedOffers}, " +
               $"REQUEST reçus {_dhcpServer.RequestsSeen}, ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
@@ -145,10 +178,21 @@ public partial class MainWindow : Window
               $"MAC locale rejetée {_dhcpServer.RejectedLocalMac}, relais rejetés {_dhcpServer.RejectedRelay}, " +
               $"RELEASE/DECLINE {_dhcpServer.ReleasedOrDeclined}, " +
               $"baux attribués {_dhcpServer.BoundLeases}, erreurs {_dhcpServer.ReceiveErrors}" +
-              (_dhcpServer.ReceiveErrors > 0 ? $" ({_dhcpServer.LastReceiveError})" : "")
-            : "serveur DHCP : inactif";
+              (_dhcpServer.ReceiveErrors > 0 ? $" ({_dhcpServer.LastReceiveError})" : "");
+    }
 
-        return $"{adapter} · {capture} · {broadcasts}\n{dhcp}";
+    /// <summary>Durée de bail lisible : « 10 min », « 1 h »…</summary>
+    private static string FormatLeaseSeconds(int seconds)
+    {
+        if (seconds >= 3600 && seconds % 3600 == 0)
+        {
+            return $"{seconds / 3600} h";
+        }
+        if (seconds >= 60 && seconds % 60 == 0)
+        {
+            return $"{seconds / 60} min";
+        }
+        return $"{seconds} s";
     }
 
     private void OnObservation(string mac, string ip, AddressingMode? forcedMode = null)
@@ -234,19 +278,23 @@ public partial class MainWindow : Window
         _passiveListener.Dispose();
         _arpCapture.Dispose();
         _apipaScan.Dispose();
-        // Le mini-serveur DHCP est coupé automatiquement à la fermeture ;
-        // son adresse (alias marqué) est couverte par le nettoyage ci-dessous.
-        _dhcpServer.Dispose();
         _monitor.Dispose();
         try
         {
-            _aliasService.RemoveAllAliases();
+            // Fermer la fenêtre SANS avoir désactivé le DHCP doit tout ranger :
+            // même routine que le bouton « Restaurer la config réseau » — serveur
+            // DHCP coupé, socket fermée (port 67 re-bindable immédiatement),
+            // tous les alias retirés. Les baux restent en table, marqués
+            // « serveur arrêté » (filet d'information) ; la détection de résidus
+            // au prochain lancement reste le filet pour le cas du crash.
+            RestoreNetworkCore();
         }
         catch (Exception ex)
         {
             MessageBox.Show($"Nettoyage des IP alias échoué : {ex.Message}",
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+        _dhcpServer.Dispose();
         _settings.Save();
     }
 
@@ -418,6 +466,25 @@ public partial class MainWindow : Window
         StatusBar.Text = "Alias résiduels supprimés : aucun alias posé par l'application.";
     }
 
+    /// <summary>
+    /// Routine unique de remise en état réseau : coupe le serveur DHCP (arrêt des
+    /// réponses, fermeture socket — le port 67 doit être re-bindable immédiatement),
+    /// puis retire tous les alias posés par l'application, celui du serveur DHCP
+    /// compris. Appelée par le bouton « Restaurer la config réseau » ET par la
+    /// fermeture de la fenêtre : jamais deux chemins de code pour le même nettoyage.
+    /// </summary>
+    private void RestoreNetworkCore()
+    {
+        // Coupe d'abord le serveur DHCP (arrêt des réponses), puis suppression de
+        // tous les alias tracés — l'adresse du serveur en fait partie.
+        _dhcpServer.Stop();
+        UncheckDhcpQuiet();
+        _aliasService.RemoveAllAliases();
+        UpdateDhcpBanner();
+        UpdateDhcpLeases();
+        UpdateResidualBanner();
+    }
+
     private void RestoreNetworkButton_Click(object sender, RoutedEventArgs e)
     {
         var aliases = _aliasService.GetAliases();
@@ -437,11 +504,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            // Coupe d'abord le serveur DHCP (arrêt des réponses), puis suppression de
-            // tous les alias tracés — l'adresse du serveur en fait partie.
-            _dhcpServer.Stop();
-            UncheckDhcpQuiet();
-            _aliasService.RemoveAllAliases();
+            RestoreNetworkCore();
         }
         catch (Exception ex)
         {
@@ -449,9 +512,6 @@ public partial class MainWindow : Window
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        UpdateDhcpBanner();
-        UpdateDhcpLeases();
-        UpdateResidualBanner();
         StatusBar.Text = "Config réseau restaurée : serveur DHCP coupé, aucun alias posé par l'application.";
     }
 
@@ -466,13 +526,67 @@ public partial class MainWindow : Window
             DhcpPoolStartBox.Text = _settings.DhcpPoolStart;
             DhcpPoolEndBox.Text = _settings.DhcpPoolEnd;
             DhcpServerIpBox.Text = _settings.DhcpServerIp;
+            SelectLeaseComboItem(_settings.DhcpLeaseSeconds);
         }
         finally
         {
             _suppressDhcpEvents = false;
         }
+        ApplyDhcpCountersLayout();
         UpdateDhcpBanner();
         UpdateDhcpLeases();
+    }
+
+    /// <summary> Sélectionne la durée de bail la plus proche de la valeur persistée.</summary>
+    private void SelectLeaseComboItem(int seconds)
+    {
+        var item = DhcpLeaseCombo.Items.OfType<ComboBoxItem>()
+            .OrderBy(i => Math.Abs(GetLeaseSecondsFromItem(i) - seconds))
+            .FirstOrDefault();
+        if (item is not null)
+        {
+            DhcpLeaseCombo.SelectedItem = item;
+        }
+    }
+
+    private static int GetLeaseSecondsFromItem(ComboBoxItem item) =>
+        int.TryParse(item.Tag as string, out var seconds)
+            ? Math.Max(DhcpServerService.MinLeaseSeconds, seconds)
+            : DhcpServerService.MinLeaseSeconds;
+
+    private void DhcpLeaseCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressDhcpEvents || DhcpLeaseCombo.SelectedItem is not ComboBoxItem item)
+        {
+            return;
+        }
+        int seconds = GetLeaseSecondsFromItem(item);
+        bool changed = _settings.DhcpLeaseSeconds != seconds;
+        _settings.DhcpLeaseSeconds = seconds;
+        _settings.Save();
+        if (changed && _dhcpServer.IsRunning && _dhcpServer.LeaseSeconds != seconds)
+        {
+            StatusBar.Text =
+                $"Durée de bail : {item.Content} enregistrée — cliquez sur « Appliquer » pour la transmettre (option 51) aux prochains baux.";
+        }
+    }
+
+    /// <summary>
+    /// Applique la disposition de la ligne DHCP de la barre de statut : compacte
+    /// (défaut) ou détaillée (compteurs). Le choix est persisté entre lancements.
+    /// </summary>
+    private void ApplyDhcpCountersLayout()
+    {
+        bool expanded = _settings.DhcpDetailedCounters;
+        DhcpDetailedStatus.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        DhcpCountersToggleButton.Content = expanded ? "▴" : "▾";
+    }
+
+    private void DhcpCountersToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.DhcpDetailedCounters = !_settings.DhcpDetailedCounters;
+        _settings.Save();
+        ApplyDhcpCountersLayout();
     }
 
     private void DhcpConfigBox_KeyDown(object sender, KeyEventArgs e)
@@ -642,13 +756,13 @@ public partial class MainWindow : Window
                 }
             });
 
-            if (_dhcpServer.Start(adapter, serverIp, poolStart, poolEnd))
+            if (_dhcpServer.Start(adapter, serverIp, poolStart, poolEnd, _settings.DhcpLeaseSeconds))
             {
                 string fwNote = firewall.Ok
                     ? firewall.Message
                     : $"ATTENTION PARE-FEU : {firewall.Message}";
                 StatusBar.Text = $"Serveur DHCP actif sur « {adapter.Name} » — pool {poolStart} – {poolEnd}, " +
-                    $"passerelle {serverIp}. {fwNote}";
+                    $"passerelle {serverIp}, bail {FormatLeaseSeconds(_dhcpServer.LeaseSeconds)} (option 51). {fwNote}";
             }
             else
             {

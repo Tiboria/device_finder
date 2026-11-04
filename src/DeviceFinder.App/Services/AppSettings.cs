@@ -59,6 +59,19 @@ public sealed class AppSettings
     /// <summary>IP du PC sur le /24 du pool DHCP : source, passerelle et « server identifier ».</summary>
     public string DhcpServerIp { get; set; } = "192.168.99.1";
 
+    /// <summary>
+    /// Durée du bail DHCP attribué (option 51), en secondes. Défaut 10 minutes,
+    /// plancher 5 minutes. Un bail survit à la fermeture du serveur : l'équipement
+    /// garde son IP jusqu'à expiration.
+    /// </summary>
+    public int DhcpLeaseSeconds { get; set; } = 600;
+
+    /// <summary>
+    /// Vrai = barre de statut DHCP dépliée (compteurs détaillés), faux = version
+    /// compacte. Choix persisté entre lancements, compacte par défaut.
+    /// </summary>
+    public bool DhcpDetailedCounters { get; set; }
+
     [JsonIgnore] public static string DirectoryPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeviceFinder");
 

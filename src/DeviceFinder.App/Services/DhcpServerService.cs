@@ -41,8 +41,8 @@ public sealed class DhcpServerService : IDisposable
 {
     private const int DhcpServerPort = 67;
     private const int DhcpClientPort = 68;
-    /// <summary>Durée du bail attribué.</summary>
-    private const int LeaseSeconds = 3600;
+    /// <summary>Durée de bail minimale acceptée (plancher : 5 minutes).</summary>
+    public const int MinLeaseSeconds = 300;
     /// <summary>Une OFFER non confirmée par un DHCPREQUEST est libérée après ce délai.</summary>
     private const int OfferHoldSeconds = 60;
     public const int MaxPoolSize = 128;
@@ -80,6 +80,16 @@ public sealed class DhcpServerService : IDisposable
     private IPAddress? _poolEnd;
     private IPAddress? _poolBroadcast;
 
+    /// <summary>Durée du bail attribué (option 51), clampée au plancher <see cref="MinLeaseSeconds"/>.</summary>
+    private int _leaseSeconds = 600;
+
+    /// <summary>
+    /// Baux attribués conservés après l'arrêt du serveur, pour information :
+    /// un bail survit à la fermeture du serveur (l'équipement garde son IP jusqu'à
+    /// expiration) — la table reste donc lisible, marquée « serveur arrêté ».
+    /// </summary>
+    private List<DhcpLease> _stoppedLeases = new();
+
     private long _discoversSeen;
     private long _offersSent;
     private long _requestsSeen;
@@ -104,12 +114,32 @@ public sealed class DhcpServerService : IDisposable
     /// <summary>Messages d'état (transactions DHCP, pool épuisé…).</summary>
     public event Action<string>? StatusMessage;
 
+    private long _lastActivityTicks;
+
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
     public string? AdapterName { get; private set; }
     public string? ServerIpText { get; private set; }
     public string? PoolStartText { get; private set; }
     public string? PoolEndText { get; private set; }
+
+    /// <summary>Durée du bail réellement attribuée (option 51), en secondes.</summary>
+    public int LeaseSeconds => _leaseSeconds;
+
+    /// <summary>
+    /// Dernière activité DHCP : datagramme valide reçu ou réponse émise (UTC).
+    /// Null si aucune activité depuis le démarrage du serveur.
+    /// </summary>
+    public DateTime? LastActivityUtc
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _lastActivityTicks);
+            return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
+
+    private void TouchActivity() => Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
 
     public long DiscoversSeen => Interlocked.Read(ref _discoversSeen);
     public long OffersSent => Interlocked.Read(ref _offersSent);
@@ -159,10 +189,16 @@ public sealed class DhcpServerService : IDisposable
     /// Démarre le serveur sur la carte donnée. <paramref name="serverIp"/> doit déjà être
     /// présente sur la carte (l'appelant la pose en alias si nécessaire) : c'est elle qui
     /// sert d'adresse source, de passerelle et de « server identifier ».
+    /// <paramref name="leaseSeconds"/> est la durée du bail transmise dans l'option 51
+    /// des OFFER et ACK ; elle est clampée au plancher <see cref="MinLeaseSeconds"/>
+    /// (5 minutes) : un bail survit à la fermeture du serveur, plus court que ça il ne
+    /// tiendrait même pas le temps de lire sa page web.
     /// </summary>
-    public bool Start(AdapterInfo adapter, IPAddress serverIp, IPAddress poolStart, IPAddress poolEnd)
+    public bool Start(AdapterInfo adapter, IPAddress serverIp, IPAddress poolStart, IPAddress poolEnd, int leaseSeconds)
     {
         Stop();
+        _leaseSeconds = Math.Max(MinLeaseSeconds, leaseSeconds);
+        _lastActivityTicks = 0;
         if (!IsValidPool(serverIp, poolStart, poolEnd, out var error))
         {
             LastError = error;
@@ -243,6 +279,14 @@ public sealed class DhcpServerService : IDisposable
                 // OFFER en attente à l'arrêt du serveur : jamais confirmées — comptées.
                 Interlocked.Increment(ref _unconfirmedOffers);
             }
+            // Les baux attribués restent en table pour information après l'arrêt :
+            // l'équipement conserve son IP jusqu'à expiration du bail. Une table de
+            // baux vide n'écrase pas le souvenir d'un arrêt précédent.
+            var bound = _leases.Values.Where(l => l.State == DhcpLeaseState.Bound).ToList();
+            if (bound.Count > 0)
+            {
+                _stoppedLeases = bound;
+            }
             _leases.Clear();
         }
         if (hadLeases)
@@ -317,11 +361,26 @@ public sealed class DhcpServerService : IDisposable
         return text.Length > 300 ? text[..300] : text;
     }
 
-    /// <summary>Baux actifs, triés par IP (purge des expirés).</summary>
+    /// <summary>
+    /// Baux affichés, triés par IP. Serveur actif : baux vivants (purge des expirés).
+    /// Serveur arrêté : derniers baux attribués conservés pour information, marqués
+    /// « serveur arrêté » — le bail survit à l'arrêt du serveur côté équipement.
+    /// </summary>
     public IReadOnlyList<DhcpLeaseView> GetLeaseViews()
     {
         lock (_gate)
         {
+            if (!IsRunning)
+            {
+                return _stoppedLeases
+                    .OrderBy(l => NetworkAdapterService.ToUint(l.Ip))
+                    .Select(l => new DhcpLeaseView(
+                        l.Mac,
+                        l.Ip.ToString(),
+                        "Attribuée (serveur arrêté)",
+                        l.ExpiresUtc.ToLocalTime().ToString("HH:mm:ss")))
+                    .ToList();
+            }
             PurgeExpiredUnsafe();
             return _leases.Values
                 .OrderBy(l => NetworkAdapterService.ToUint(l.Ip))
@@ -475,6 +534,9 @@ public sealed class DhcpServerService : IDisposable
             return;
         }
 
+        // Datagramme DHCP valide reçu : c'est une « activité » serveur (barre compacte).
+        TouchActivity();
+
         // Comptage par type AVANT tout filtre : « DISCOVER reçus » doit refléter
         // la réception, indépendamment des rejets qui suivent.
         switch (packet.MessageType)
@@ -567,7 +629,7 @@ public sealed class DhcpServerService : IDisposable
             lock (_gate)
             {
                 lease.State = DhcpLeaseState.Bound;
-                lease.ExpiresUtc = DateTime.UtcNow.AddSeconds(LeaseSeconds);
+                lease.ExpiresUtc = DateTime.UtcNow.AddSeconds(_leaseSeconds);
             }
             Interlocked.Increment(ref _acksSent);
             SendReply(packet, messageType: 5, yiaddr: lease.Ip);
@@ -772,11 +834,11 @@ public sealed class DhcpServerService : IDisposable
         AppendOption(options, 54, _serverIp!.GetAddressBytes()); // server identifier
         if (messageType is 2 or 5) // OFFER / ACK : paramètres complets
         {
-            AppendOption(options, 51, ToNetworkBytes((uint)LeaseSeconds)); // durée du bail
+            AppendOption(options, 51, ToNetworkBytes((uint)_leaseSeconds)); // durée du bail
             AppendOption(options, 1, new byte[] { 255, 255, 255, 0 });     // masque /24
             AppendOption(options, 3, _serverIp.GetAddressBytes());         // passerelle = IP du PC
-            AppendOption(options, 58, ToNetworkBytes((uint)(LeaseSeconds / 2)));       // T1
-            AppendOption(options, 59, ToNetworkBytes((uint)(LeaseSeconds * 7 / 8)));   // T2
+            AppendOption(options, 58, ToNetworkBytes((uint)(_leaseSeconds / 2)));       // T1
+            AppendOption(options, 59, ToNetworkBytes((uint)(_leaseSeconds * 7 / 8)));  // T2
             AppendOption(options, 28, _poolBroadcast!.GetAddressBytes());  // broadcast du /24
         }
         options.Add(255); // fin des options
@@ -789,6 +851,7 @@ public sealed class DhcpServerService : IDisposable
         try
         {
             socket.SendTo(reply, new IPEndPoint(_poolBroadcast!, DhcpClientPort));
+            TouchActivity();
         }
         catch (Exception ex)
         {
