@@ -19,13 +19,63 @@ web d'administration en un clic.
 dotnet build DeviceFinder.sln
 
 # Livrable de test : publication self-contained, aucun .NET à préinstaller sur la cible
+# (-p:DebugType=none : aucun .pdb émis, donc aucun chemin de la machine de build
+#  dans le livrable)
 dotnet publish src/DeviceFinder.App/DeviceFinder.App.csproj -c Release -r win-x64 \
-    --self-contained true -o publish/DeviceFinder-win-x64
+    --self-contained true -p:DebugType=none -o publish/DeviceFinder-win-x64
 ```
 
 La sortie à copier sur le PC Windows est `publish/DeviceFinder-win-x64/`
 (`DeviceFinder.exe` + le runtime .NET 8 embarqué). L'application exige l'élévation
 UAC (manifest `requireAdministrator`) car elle modifie la configuration réseau.
+
+### Génération des deux livrables de release (sur le PC Windows du banc)
+
+```powershell
+# Prérequis : SDK .NET 8 et Inno Setup 6 — aucune connexion internet requise
+powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
+```
+
+Le script publie en self-contained sans PDB, lit la version dans l'assembly
+publié, puis produit dans `publish\` :
+
+- **`DeviceFinder-Setup.exe`** — installeur Inno Setup tout-en-un : installe
+  l'application dans Programmes (ou le dossier de ton choix), crée les raccourcis
+  menu Démarrer et bureau, propose **une case « Installer Npcap » cochée par
+  défaut** (assistant Npcap lancé à la fin de l'installation), et un
+  désinstalleur propre. Rien à télécharger : le runtime .NET 8 et l'installeur
+  Npcap sont embarqués dans le Setup. Npcap n'est **pas** retiré à la
+  désinstallation de l'app (il a son propre désinstalleur, et peut servir à
+  d'autres outils).
+- **`DeviceFinder-portable-win-x64.zip`** — version portable : un dossier à
+  décompresser sur une clé USB et à lancer directement (`DeviceFinder.exe`),
+  sans installation ni prérequis (mode banc actuel ; l'installeur Npcap reste
+  embarqué dans l'exe, extractible au premier besoin via le bouton dédié).
+
+## Si Windows bloque l'application
+
+`DeviceFinder.exe` et `DeviceFinder-Setup.exe` ne sont pas signés numériquement
+(un certificat de signature coûte cher et rien ici ne l'impose). Sans
+signature ni « réputation », Windows peut afficher un écran bleu
+**« Windows a protégé votre ordinateur »** (SmartScreen) ou, sur un Windows 11
+récent, un blocage du **Contrôle intelligent des applications**. C'est un filtre
+de précaution lié à la notoriété du fichier, pas une détection de menace ni un
+problème dans l'application : le binaire vient de ta propre chaîne de build.
+
+- **Vérifier** que le fichier vient bien de toi : clic droit sur l'exe →
+  Propriétés → onglet Détails (produit « Device Finder », éditeur « Tiboria »,
+  version attendue), et comparer sa taille entre la clé et `publish\`.
+- **Autoriser** (SmartScreen) : dans l'écran bleu, cliquer
+  « Informations complémentaires » puis « Exécuter quand même ».
+- **Autoriser** (Contrôle intelligent des applications) : Paramètres →
+  Confidentialité et sécurité → Sécurité Windows → Contrôle des applications et
+  du navigateur → paramètres du Contrôle intelligent des applications → le
+  désactiver (il est verrouillé pendant un temps après l'installation de
+  Windows ; si le sélecteur est grisé, il s'ouvre après un délai ou via
+  l'Historique des protections).
+
+Une fois lancée une première fois, l'application ne redéclenchera plus ce
+blocage.
 
 ## Npcap (capture ARP)
 
@@ -210,12 +260,38 @@ jamais un prérequis.
     partagé à la fermeture, barre compacte, bouton ⓘ d'aide sur le bail ;
   - seul problème connu restant : l'icône runtime de la fenêtre (documentée
     comme telle, sans correctif à ce stade).
-- Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
+- **Étape 5 — réalisée, en test sur banc : packaging final (livraison 100 % hors-ligne)** :
+  - `packaging/DeviceFinder.iss` : installeur Inno Setup 6 en français uniquement,
+    icônes menu Démarrer + bureau, dossier Programmes par défaut (au choix),
+    désinstalleur propre, case « Installer Npcap » cochée par défaut (assistant
+    GUI lancé en fin d'installation, installeur Npcap embarqué dans le Setup.exe) ;
+    chemins relatifs au dossier `packaging/`, aucun chemin de machine de build ;
+  - `packaging/build-release.ps1` (à exécuter sur le PC Windows du banc) :
+    publication self-contained **sans PDB** (`-p:DebugType=none` — les `.pdb`
+    embarquent les chemins sources de la machine de build, ils sont écartés),
+    version lue dans l'assembly publié (source unique : le csproj), compilation
+    Inno Setup, puis zip portable — les deux livrables finissent dans `publish\` ;
+  - neutralité de l'identité : métadonnées d'assembly (éditeur, auteur,
+    copyright) → « Tiboria » ; audit final de neutralité (grep insensible à la
+    casse sur le nom de la machine de build, dans les sources, les scripts et
+    le dossier publié + recherche de chemins absolus dans les scripts) :
+    sans résultat ;
+  - composants embarqués vérifiés : runtime .NET 8 self-contained, installeur
+    Npcap en ressource (extractible dans l'app et en case lors de l'installation),
+    base OUI constructeurs, aucun téléchargement à l'installation ni à
+    l'exécution, pas de télémétrie ni de mise à jour en ligne ;
+  - tests d'acceptation : installation via le Setup → app fonctionnelle et
+    désinstallation propre ; zip portable sur clé USB → fonctionnel depuis la
+    clé ; ballet DHCP complet rejoué depuis la version installée ; aucune
+    connexion requise à aucun moment (validation sur banc : à faire).
 
 ## Architecture
 
 ```
 DeviceFinder.sln
+├── packaging/
+│   ├── DeviceFinder.iss        # script d'installeur Inno Setup (français, Npcap embarqué)
+│   └── build-release.ps1       # génération des deux livrables dans publish\
 └── src/DeviceFinder.App/
     ├── App.xaml(.cs), MainWindow.xaml(.cs), app.manifest, AssemblyInfo.cs
     ├── Models/
