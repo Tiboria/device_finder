@@ -81,7 +81,7 @@ jamais un prérequis.
     proposées (marquées « virtuelle » en secours si aucune carte physique) ;
   - fusion par MAC : une seule entrée par MAC, l'IP confirmée la plus récente
     remplace l'ancienne (qui part dans l'historique).
-- **Étape 3 — réalisée, en test** :
+- **Étape 3 — validée sur banc réel le 04/11 (commit 2aca39d)** :
   - navigateur intégré WebView2 (onglet « Navigateur » : retour/avant/actualiser,
     barre d'adresse) ; bascule en un clic vers le navigateur externe, case
     « Toujours utiliser le navigateur externe » persistée ; si le runtime
@@ -108,7 +108,7 @@ jamais un prérequis.
     broadcasts (reçus/rejetés/résolus). Un incident muet n'est plus possible.
 - Icône applicative : `app.ico` embarquée (icône de l'exécutable via
   `<ApplicationIcon>` et icône de la fenêtre principale).
-- **Étape 4 — réalisée, en test : mini-serveur DHCP optionnel (désactivé par défaut)** :
+- **Étape 4 — validée sur banc réel le 04/11 au soir : mini-serveur DHCP optionnel (désactivé par défaut)** :
   - panneau dédié dans l'onglet Détection : case d'activation, pool configurable
     (par défaut 192.168.99.10 – 192.168.99.20 /24, sous-réseau volontairement peu
     utilisé) et IP du PC sur ce /24 (192.168.99.1 par défaut), persistés dans les
@@ -203,6 +203,13 @@ jamais un prérequis.
       le scoping des réponses + la signature « OFFER non confirmées » pour un
       client venu d'une autre carte (jamais confirmé, jamais configuré, bail
       libéré après 60 s, aucune interférence avec le DHCP du réseau d'origine).
+  - **validation de bout en bout (04/11 au soir, après le correctif « ter »)** : DORA
+    complet vu vert jusqu'au bout au tcpdump (DISCOVER → OFFER → REQUEST → ACK),
+    IP du pool attribuée, badge DHCP, pastille verte, page web ouverte ;
+  - **finitions 4.5/4.6 validées sur banc** : bail configurable, arrêt complet
+    partagé à la fermeture, barre compacte, bouton ⓘ d'aide sur le bail ;
+  - seul problème connu restant : l'icône runtime de la fenêtre (documentée
+    comme telle, sans correctif à ce stade).
 - Étape 5 : packaging final (installeur Inno Setup hors-ligne + portable zip).
 
 ## Architecture
