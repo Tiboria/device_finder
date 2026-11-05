@@ -34,9 +34,9 @@ public sealed record AdapterInfo
 
     public override string ToString()
     {
-        var ip = PrimaryIpv4?.ToString() ?? "pas d'IPv4";
-        var state = IsUp ? "" : " (déconnectée)";
-        var virtualMark = IsVirtual ? " (virtuelle)" : "";
+        var ip = PrimaryIpv4?.ToString() ?? Loc.Get("Adapter.NoIpv4");
+        var state = IsUp ? "" : Loc.Get("Adapter.Disconnected");
+        var virtualMark = IsVirtual ? Loc.Get("Adapter.Virtual") : "";
         return $"{Name} — {ip}{state}{virtualMark}";
     }
 }
@@ -83,7 +83,7 @@ public static class NetworkAdapterService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"GetIfIndex({adapterId}) échoué : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"GetIfIndex({adapterId}) failed: {ex.Message}");
         }
         return 0;
     }
@@ -188,9 +188,9 @@ public static class NetworkAdapterService
                 uint broadcast = net | ~mask;
                 if (devNet <= broadcast && net <= devBroadcast)
                 {
-                    conflictDescription =
-                        $"« {nic.Name} » ({nic.Description}) est active dans {unicast.Address}/{prefix}, " +
-                        $"qui chevauche le sous-réseau {new IPAddress(devNet).ToString()}/24 du device.";
+                    conflictDescription = Loc.Fmt("Conflict.Description",
+                        nic.Name, nic.Description, $"{unicast.Address}/{prefix}",
+                        $"{new IPAddress(devNet)}/24");
                     return true;
                 }
             }

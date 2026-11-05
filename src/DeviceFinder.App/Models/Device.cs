@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Net;
 using System.Text.Json.Serialization;
+using DeviceFinder.App.Services;
 
 namespace DeviceFinder.App.Models;
 
@@ -32,7 +33,7 @@ public sealed class Device : INotifyPropertyChanged
     public Device(string mac, string vendor)
     {
         Mac = mac;
-        Vendor = string.IsNullOrWhiteSpace(vendor) ? "Inconnu" : vendor;
+        Vendor = string.IsNullOrWhiteSpace(vendor) ? Loc.Get("Device.VendorUnknown") : vendor;
         FirstSeen = DateTime.Now;
     }
 
@@ -103,13 +104,14 @@ public sealed class Device : INotifyPropertyChanged
     [JsonIgnore] public string IpDisplay => CurrentIp ?? "—";
     [JsonIgnore] public string ModeDisplay => Mode switch
     {
-        AddressingMode.Fixed => "Fixe",
-        AddressingMode.Apipa => "APIPA",
-        AddressingMode.Dhcp => "DHCP",
-        _ => "Inconnu",
+        AddressingMode.Fixed => Loc.Get("Device.ModeFixed"),
+        AddressingMode.Apipa => Loc.Get("Device.ModeApipa"),
+        AddressingMode.Dhcp => Loc.Get("Device.ModeDhcp"),
+        _ => Loc.Get("Device.ModeUnknown"),
     };
     [JsonIgnore] public string LastSeenText => LastSeen.ToString("HH:mm:ss");
-    [JsonIgnore] public string StatusText => !ReachabilityKnown ? "—" : (Reachable ? "Joignable" : "Hors ligne");
+    [JsonIgnore] public string StatusText => !ReachabilityKnown ? "—"
+        : Reachable ? Loc.Get("Device.Reachable") : Loc.Get("Device.Offline");
     [JsonIgnore] public System.Windows.Media.Brush StatusBrush
     {
         get

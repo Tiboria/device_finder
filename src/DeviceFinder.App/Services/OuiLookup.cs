@@ -24,7 +24,7 @@ public sealed class OuiLookup
         var hex = macColonFormat.Replace(":", "").Replace("-", "").ToUpperInvariant();
         if (hex.Length < 9)
         {
-            return "Inconnu";
+            return Loc.Get("Device.VendorUnknown");
         }
         if (_maS.TryGetValue(hex[..9], out var vendor))
         {
@@ -34,7 +34,7 @@ public sealed class OuiLookup
         {
             return vendor;
         }
-        return "Inconnu";
+        return Loc.Get("Device.VendorUnknown");
     }
 
     private void Load(string path, Dictionary<string, string> target, int keyLength)
@@ -67,7 +67,7 @@ public sealed class OuiLookup
         catch (Exception ex)
         {
             // La base constructeur est best-effort : on ne bloque jamais le démarrage.
-            System.Diagnostics.Debug.WriteLine($"OUI: échec du chargement de {path} : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"OUI: loading {path} failed: {ex.Message}");
         }
     }
 

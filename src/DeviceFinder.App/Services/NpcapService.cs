@@ -30,7 +30,7 @@ public static class NpcapService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Npcap: accès registre échoué : {ex.Message}");
+            Debug.WriteLine($"Npcap: registry access failed: {ex.Message}");
         }
         try
         {
@@ -52,7 +52,7 @@ public static class NpcapService
             using var stream = assembly.GetManifestResourceStream(EmbeddedResourceName);
             if (stream is null)
             {
-                Debug.WriteLine($"Npcap: ressource embarquée introuvable : {EmbeddedResourceName}");
+                Debug.WriteLine($"Npcap: embedded resource not found: {EmbeddedResourceName}");
                 return null;
             }
             var dir = Path.Combine(Path.GetTempPath(), "DeviceFinder");
@@ -64,7 +64,7 @@ public static class NpcapService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Npcap: extraction échouée : {ex.Message}");
+            Debug.WriteLine($"Npcap: extraction failed: {ex.Message}");
             return null;
         }
     }
@@ -97,7 +97,7 @@ public static class NpcapService
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Npcap: recherche installeur échouée dans {dir} : {ex.Message}");
+                Debug.WriteLine($"Npcap: installer lookup failed in {dir}: {ex.Message}");
             }
         }
         return null;
@@ -113,7 +113,7 @@ public static class NpcapService
     {
         if (!File.Exists(installerPath))
         {
-            return (false, $"Installeur introuvable : {installerPath}");
+            return (false, Loc.Fmt("Npcap.InstallerNotFound", installerPath));
         }
         try
         {
@@ -127,23 +127,23 @@ public static class NpcapService
             using var process = Process.Start(psi);
             if (process is null)
             {
-                return (false, "Impossible de lancer l'installeur Npcap.");
+                return (false, Loc.Get("Npcap.CannotLaunch"));
             }
             if (!process.WaitForExit(timeoutSeconds * 1000))
             {
-                return (false, $"L'installation de Npcap n'a pas terminé en {timeoutSeconds} s (assistant encore ouvert ?).");
+                return (false, Loc.Fmt("Npcap.Timeout", timeoutSeconds));
             }
             if (process.ExitCode != 0)
             {
-                return (false, $"L'installeur Npcap s'est arrêté avec le code {process.ExitCode} (installation annulée ?).");
+                return (false, Loc.Fmt("Npcap.ExitCode", process.ExitCode));
             }
             return IsInstalled()
-                ? (true, "Npcap a été installé.")
-                : (false, "L'installeur s'est terminé mais Npcap ne semble pas installé.");
+                ? (true, Loc.Get("Npcap.Installed"))
+                : (false, Loc.Get("Npcap.NotInstalledAfter"));
         }
         catch (Exception ex)
         {
-            return (false, $"Échec de l'installation de Npcap : {ex.Message}");
+            return (false, Loc.Fmt("Npcap.InstallFailed", ex.Message));
         }
     }
 }

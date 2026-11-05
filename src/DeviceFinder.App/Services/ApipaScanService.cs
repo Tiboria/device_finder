@@ -50,7 +50,7 @@ public sealed class ApipaScanService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"APIPA: arrêt : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"APIPA: stop: {ex.Message}");
         }
         _cts?.Dispose();
         _cts = null;
@@ -124,7 +124,7 @@ public sealed class ApipaScanService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"APIPA: balayage interrompu : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"APIPA: sweep interrupted: {ex.Message}");
         }
     }
 }

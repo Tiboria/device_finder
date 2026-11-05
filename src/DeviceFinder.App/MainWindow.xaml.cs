@@ -24,10 +24,12 @@ public partial class MainWindow : Window
     private readonly AliasIpService _aliasService;
     private readonly DeviceOpenerService _opener;
     private readonly ObservableCollection<Device> _devices = new();
+    private readonly ObservableCollection<ManualProbeItem> _manualItems = new();
     private readonly DispatcherTimer _statusClock;
 
     private AdapterInfo? _selectedAdapter;
     private bool _suppressAdapterEvents;
+    private bool _suppressLanguageEvents;
     private bool _suppressDetailEvents;
     private bool _suppressDhcpEvents;
     private bool _dhcpBusy;
@@ -50,13 +52,14 @@ public partial class MainWindow : Window
         _opener = new DeviceOpenerService(_aliasService);
 
         DeviceListView.ItemsSource = _devices;
+        ManualResultsView.ItemsSource = _manualItems;
 
         _store.DeviceAdded += d => Dispatcher.BeginInvoke(() =>
         {
             if (!_devices.Contains(d))
             {
                 _devices.Add(d);
-                StatusBar.Text = $"Device détecté : {d.Mac} ({d.Vendor})";
+                StatusBar.Text = Loc.Fmt("Status.DeviceDetected", d.Mac, d.Vendor);
             }
         });
         _store.DeviceUpdated += d => Dispatcher.BeginInvoke(() =>
@@ -91,7 +94,7 @@ public partial class MainWindow : Window
             DhcpCompactStatus.Text = BuildDhcpCompactStatus();
             DhcpDetailedStatus.Text = BuildDhcpDetailedStatus();
             ApipaStatusText.Text = _apipaScan.IsRunning
-                ? $"Scan APIPA : {_apipaScan.ProgressPercent} % — {FormatDuration(_apipaScan.Elapsed)}"
+                ? Loc.Fmt("Status.ApipaProgress", _apipaScan.ProgressPercent, FormatDuration(_apipaScan.Elapsed))
                 : "";
             if (DeviceListView.SelectedItem is Device selected)
             {
@@ -99,7 +102,40 @@ public partial class MainWindow : Window
             }
         };
         _statusClock.Start();
+
+        // Bascule de langue à chaud : les textes XAML suivent seuls (DynamicResource),
+        // tout ce qui est construit en code est rafraîchi ici.
+        Loc.LanguageChanged += OnLanguageChanged;
     }
+
+    /// <summary>
+    /// Changement de langue effective : rafraîchit tous les textes construits en
+    /// code (bandeaux, baux, panneau de détail, listes, barre de statut) — les
+    /// textes XAML suivent via DynamicResource sans intervention.
+    /// </summary>
+    private void OnLanguageChanged()
+    {
+        LoadAdapters();
+        UpdateNpcapBanner();
+        UpdateResidualBanner();
+        UpdateDhcpBanner();
+        UpdateDhcpLeases();
+        UpdateDetailPanel(SelectedDevice);
+        foreach (var device in _devices)
+        {
+            device.OnPropertyChangedExternal(nameof(Device.ModeDisplay));
+            device.OnPropertyChangedExternal(nameof(Device.StatusText));
+        }
+        foreach (var item in _manualItems)
+        {
+            item.RefreshStatusText();
+        }
+        StatusBar.Text = Loc.Fmt("Status.LanguageChanged", SelectedLanguageEndonym());
+    }
+
+    /// <summary>Endonyme affiché dans le sélecteur pour le code de langue courant.</summary>
+    private static string SelectedLanguageEndonym() =>
+        Loc.Current == Loc.French ? "Français" : "English";
 
     /// <summary>
     /// État permanent de la détection, affiché en continu : carte sélectionnée,
@@ -109,30 +145,31 @@ public partial class MainWindow : Window
     private string BuildDetectionStatus()
     {
         var adapter = _selectedAdapter is null
-            ? "aucune carte sélectionnée"
-            : $"carte « {_selectedAdapter.Name} »";
+            ? Loc.Get("Status.NoAdapter")
+            : Loc.Fmt("Status.Adapter", _selectedAdapter.Name);
 
         string capture;
         if (!NpcapService.IsInstalled())
         {
-            capture = "capture ARP : Npcap ABSENT (bouton d'installation dans le bandeau jaune)";
+            capture = Loc.Get("Status.CaptureAbsent");
         }
         else if (_arpCapture.IsRunning)
         {
-            capture = $"capture ARP : {_arpCapture.OpenedDeviceName} — " +
-                $"{_arpCapture.FramesSeen} trame(s) vue(s), {_arpCapture.FramesReported} rapportée(s), " +
-                $"{_arpCapture.FramesSkippedLocal} locale(s) ignorée(s)";
+            capture = Loc.Fmt("Status.CaptureOpen",
+                _arpCapture.OpenedDeviceName,
+                _arpCapture.FramesSeen, _arpCapture.FramesReported, _arpCapture.FramesSkippedLocal);
         }
         else
         {
-            capture = $"capture ARP : ÉCHEC — {_arpCapture.LastError ?? "démarrée sur aucune carte"}";
+            capture = Loc.Fmt("Status.CaptureFailed",
+                _arpCapture.LastError ?? Loc.Get("Status.CaptureNoStart"));
         }
 
         string broadcasts = _passiveListener.IsRunning
-            ? $"broadcasts : {_passiveListener.AcceptedCount} reçu(s), " +
-              $"{_passiveListener.RejectedCount} rejeté(s) (autre carte), " +
-              $"{_passiveListener.ResolvedCount} résolu(s), {_passiveListener.UnresolvedCount} sans réponse ARP"
-            : "broadcasts : inactifs";
+            ? Loc.Fmt("Status.BroadcastsActive",
+                _passiveListener.AcceptedCount, _passiveListener.RejectedCount,
+                _passiveListener.ResolvedCount, _passiveListener.UnresolvedCount)
+            : Loc.Get("Status.BroadcastsIdle");
 
         return $"{adapter} · {capture} · {broadcasts}";
     }
@@ -148,13 +185,14 @@ public partial class MainWindow : Window
         {
             int stopped = _dhcpServer.GetLeaseViews().Count;
             return stopped > 0
-                ? $"DHCP : INACTIF · {stopped} bail(s) de la session en table (marqués « serveur arrêté ») — l'équipement garde son IP jusqu'à expiration du bail."
-                : "DHCP : inactif.";
+                ? Loc.Fmt("Status.DhcpStoppedWithLeases", stopped)
+                : Loc.Get("Status.DhcpInactive");
         }
         string activity = _dhcpServer.LastActivityUtc is { } last
-            ? $"dernière activité il y a {Math.Max(0, (int)(DateTime.UtcNow - last).TotalSeconds)} s"
-            : "aucune activité reçue";
-        return $"DHCP : ACTIF · {_dhcpServer.BoundLeases} bail(s) · {activity}";
+            ? Loc.Fmt("Status.DhcpLastActivity",
+                Math.Max(0, (int)(DateTime.UtcNow - last).TotalSeconds))
+            : Loc.Get("Status.DhcpNoActivity");
+        return Loc.Fmt("Status.DhcpActiveCompact", _dhcpServer.BoundLeases, activity);
     }
 
     /// <summary>
@@ -166,19 +204,20 @@ public partial class MainWindow : Window
     {
         if (!_dhcpServer.IsRunning)
         {
-            return "serveur DHCP : inactif.";
+            return Loc.Get("Status.DhcpDetailedInactive");
         }
-        return $"serveur DHCP : ACTIF (port 67) — bail {FormatLeaseSeconds(_dhcpServer.LeaseSeconds)}, " +
-              $"datagrammes reçus {_dhcpServer.DatagramsSeen}, " +
-              $"DISCOVER reçus {_dhcpServer.DiscoversSeen}, OFFER émis {_dhcpServer.OffersSent}, " +
-              $"OFFER non confirmées {_dhcpServer.UnconfirmedOffers}, " +
-              $"REQUEST reçus {_dhcpServer.RequestsSeen}, ACK {_dhcpServer.AcksSent}, NAK {_dhcpServer.NaksSent}, " +
-              $"autre serveur {_dhcpServer.IgnoredOtherServer}, " +
-              $"non-DHCP ignorés {_dhcpServer.NonDhcp}, types non traités {_dhcpServer.UnknownMessageType}, " +
-              $"MAC locale rejetée {_dhcpServer.RejectedLocalMac}, relais rejetés {_dhcpServer.RejectedRelay}, " +
-              $"RELEASE/DECLINE {_dhcpServer.ReleasedOrDeclined}, " +
-              $"baux attribués {_dhcpServer.BoundLeases}, erreurs {_dhcpServer.ReceiveErrors}" +
-              (_dhcpServer.ReceiveErrors > 0 ? $" ({_dhcpServer.LastReceiveError})" : "");
+        return Loc.Fmt("Status.DhcpDetailedActive",
+            FormatLeaseSeconds(_dhcpServer.LeaseSeconds),
+            _dhcpServer.DatagramsSeen,
+            _dhcpServer.DiscoversSeen, _dhcpServer.OffersSent,
+            _dhcpServer.UnconfirmedOffers,
+            _dhcpServer.RequestsSeen, _dhcpServer.AcksSent, _dhcpServer.NaksSent,
+            _dhcpServer.IgnoredOtherServer,
+            _dhcpServer.NonDhcp, _dhcpServer.UnknownMessageType,
+            _dhcpServer.RejectedLocalMac, _dhcpServer.RejectedRelay,
+            _dhcpServer.ReleasedOrDeclined,
+            _dhcpServer.BoundLeases, _dhcpServer.ReceiveErrors)
+            + (_dhcpServer.ReceiveErrors > 0 ? $" ({_dhcpServer.LastReceiveError})" : "");
     }
 
     /// <summary>Durée de bail lisible : « 10 min », « 1 h »…</summary>
@@ -186,13 +225,13 @@ public partial class MainWindow : Window
     {
         if (seconds >= 3600 && seconds % 3600 == 0)
         {
-            return $"{seconds / 3600} h";
+            return Loc.Fmt("Common.Hours", seconds / 3600);
         }
         if (seconds >= 60 && seconds % 60 == 0)
         {
-            return $"{seconds / 60} min";
+            return Loc.Fmt("Common.Minutes", seconds / 60);
         }
-        return $"{seconds} s";
+        return Loc.Fmt("Common.Seconds", seconds);
     }
 
     private void OnObservation(string mac, string ip, AddressingMode? forcedMode = null)
@@ -214,7 +253,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Observation ({mac}, {ip}) ignorée : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Observation ({mac}, {ip}) skipped: {ex.Message}");
         }
     }
 
@@ -222,9 +261,9 @@ public partial class MainWindow : Window
     {
         if (elapsed.TotalMinutes >= 1)
         {
-            return $"{(int)elapsed.TotalMinutes} min {elapsed.Seconds:D2} s";
+            return Loc.Fmt("Common.MinutesSeconds", (int)elapsed.TotalMinutes, elapsed.Seconds);
         }
-        return $"{(int)elapsed.TotalSeconds} s";
+        return Loc.Fmt("Common.Seconds", (int)elapsed.TotalSeconds);
     }
 
     // ---------------------------------------------------------------- UI
@@ -234,6 +273,7 @@ public partial class MainWindow : Window
         LocalHostFilter.Refresh();
         _monitor.Start();
         LoadAdapters();
+        InitLanguageCombo();
         UpdateNpcapBanner();
         UpdateResidualBanner();
 
@@ -248,7 +288,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            StatusBar.Text = "Aucune carte Ethernet détectée.";
+            StatusBar.Text = Loc.Get("Common.NoAdapterDetected");
         }
 
         // Démarrage déterministe de la détection : LoadAdapters sélectionne la carte
@@ -291,11 +331,55 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Nettoyage des IP alias échoué : {ex.Message}",
+            MessageBox.Show(Loc.Fmt("Status.CleanupFailed", ex.Message),
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         _dhcpServer.Dispose();
         _settings.Save();
+    }
+
+    // ---------------------------------------------------------------- Langue
+
+    /// <summary>
+    /// Sélectionne l'entrée du sélecteur correspondant à la langue active, SANS
+    /// persister : tant que l'utilisateur n'a pas choisi explicitement, le réglage
+    /// reste « auto » (suit la langue de l'OS à chaque lancement).
+    /// </summary>
+    private void InitLanguageCombo()
+    {
+        _suppressLanguageEvents = true;
+        try
+        {
+            foreach (var item in LanguageCombo.Items.OfType<ComboBoxItem>())
+            {
+                if ((item.Tag as string) == Loc.Current)
+                {
+                    LanguageCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _suppressLanguageEvents = false;
+        }
+    }
+
+    private void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressLanguageEvents || IsLoaded is false)
+        {
+            return;
+        }
+        var code = (LanguageCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrEmpty(code))
+        {
+            return;
+        }
+        // Choix explicite : persisté puis appliqué à chaud (fenêtre, listes, statut).
+        _settings.Language = code;
+        _settings.Save();
+        Loc.SetLanguage(code);
     }
 
     // ---------------------------------------------------------------- Cartes
@@ -326,7 +410,7 @@ public partial class MainWindow : Window
         {
             RestartDetection();
         }
-        StatusBar.Text = "Liste des cartes rafraîchie.";
+        StatusBar.Text = Loc.Get("Status.AdaptersRefreshed");
     }
 
     private void AdapterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -343,7 +427,7 @@ public partial class MainWindow : Window
         _selectedAdapter = AdapterCombo.SelectedItem as AdapterInfo;
         if (_selectedAdapter is null)
         {
-            StatusBar.Text = "Sélectionnez une carte Ethernet à surveiller.";
+            StatusBar.Text = Loc.Get("Common.SelectAdapterToWatch");
             return;
         }
         _settings.SelectedAdapterId = _selectedAdapter.Id;
@@ -366,16 +450,16 @@ public partial class MainWindow : Window
         {
             if (_arpCapture.Start(_selectedAdapter))
             {
-                StatusBar.Text = $"Détection active sur « {_selectedAdapter.Name} » : broadcasts + capture ARP + scan APIPA.";
+                StatusBar.Text = Loc.Fmt("Status.DetectionActive", _selectedAdapter.Name);
             }
             else
             {
-                StatusBar.Text = $"Écoute des broadcasts + scan APIPA actifs ; capture ARP en échec : {_arpCapture.LastError}";
+                StatusBar.Text = Loc.Fmt("Status.DetectionPartial", _arpCapture.LastError);
             }
         }
         else
         {
-            StatusBar.Text = $"Broadcasts + scan APIPA actifs sur « {_selectedAdapter.Name} » ; capture ARP indisponible (Npcap absent) — le mode IP manuelle reste pleinement utilisable.";
+            StatusBar.Text = Loc.Fmt("Status.DetectionNoNpcap", _selectedAdapter.Name);
         }
     }
 
@@ -390,10 +474,8 @@ public partial class MainWindow : Window
         }
         NpcapStatusBorder.Visibility = Visibility.Visible;
         InstallNpcapButton.IsEnabled = true;
-        InstallNpcapButton.Content = "Installer Npcap (npcap-1.88.exe)";
-        NpcapStatusText.Text = "Capture ARP indisponible — Npcap n'est pas installé. " +
-            "Cliquez sur « Installer Npcap » : l'installeur intégré (embarqué dans l'application) est extrait et lancé ; " +
-            "la capture démarre ensuite sans redémarrer. En attendant, broadcasts, scan APIPA et mode IP manuelle fonctionnent.";
+        InstallNpcapButton.Content = Loc.Fmt("Ui.InstallNpcapWithFile", "npcap-1.88.exe");
+        NpcapStatusText.Text = Loc.Get("Npcap.BannerHowTo");
     }
 
     private async void InstallNpcapButton_Click(object sender, RoutedEventArgs e)
@@ -403,8 +485,8 @@ public partial class MainWindow : Window
         {
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "Sélectionner l'installeur Npcap",
-                Filter = "Installeur Npcap (npcap*.exe)|npcap*.exe|Exécutable (*.exe)|*.exe",
+                Title = Loc.Get("Npcap.OpenDialog.Title"),
+                Filter = Loc.Get("Npcap.OpenDialog.Filter"),
             };
             if (dialog.ShowDialog(this) != true)
             {
@@ -414,19 +496,19 @@ public partial class MainWindow : Window
         }
 
         InstallNpcapButton.IsEnabled = false;
-        InstallNpcapButton.Content = "Installation en cours…";
-        StatusBar.Text = $"Installation de Npcap ({Path.GetFileName(installer)}) — suivez l'assistant…";
+        InstallNpcapButton.Content = Loc.Get("Npcap.Installing");
+        StatusBar.Text = Loc.Fmt("Npcap.StatusInstalling", Path.GetFileName(installer));
 
         var result = await Task.Run(() => NpcapService.Install(installer, silent: false));
         UpdateNpcapBanner();
         if (result.Success)
         {
-            StatusBar.Text = $"{result.Message} Redémarrage de la capture ARP…";
+            StatusBar.Text = Loc.Fmt("Npcap.RestartCapture", result.Message);
             RestartDetection();
         }
         else
         {
-            MessageBox.Show(this, result.Message, "Installation Npcap",
+            MessageBox.Show(this, result.Message, Loc.Get("Npcap.DialogTitle"),
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             StatusBar.Text = result.Message;
         }
@@ -444,10 +526,8 @@ public partial class MainWindow : Window
             return;
         }
         ResidualAliasesBorder.Visibility = Visibility.Visible;
-        ResidualAliasesText.Text =
-            $"Résidus d'une session précédente : {aliases.Count} IP alias posée(s) par l'application " +
-            $"({string.Join(", ", aliases.Select(a => $"{a.Ip} sur « {a.AdapterName} »"))}). " +
-            "Pensez à les supprimer si la session s'est mal terminée.";
+        ResidualAliasesText.Text = Loc.Fmt("Banner.Residual", aliases.Count,
+            string.Join(", ", aliases.Select(a => Loc.Fmt("Alias.IpOnAdapter", a.Ip, a.AdapterName))));
     }
 
     private void CleanResidualButton_Click(object sender, RoutedEventArgs e)
@@ -458,12 +538,12 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Suppression des alias résiduels échouée : {ex.Message}",
+            MessageBox.Show(this, Loc.Fmt("Status.ResidualRemoveFailed", ex.Message),
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         UpdateResidualBanner();
-        StatusBar.Text = "Alias résiduels supprimés : aucun alias posé par l'application.";
+        StatusBar.Text = Loc.Get("Status.ResidualRemoved");
     }
 
     /// <summary>
@@ -489,15 +569,15 @@ public partial class MainWindow : Window
     {
         var aliases = _aliasService.GetAliases();
         string aliasDetail = aliases.Count == 0
-            ? "Aucune IP alias posée par l'application."
-            : string.Join("\n", aliases.Select(a => $"• {a.Ip} sur « {a.AdapterName} »"));
+            ? Loc.Get("Restore.NoAlias")
+            : string.Join("\n", aliases.Select(a => Loc.Fmt("Alias.BulletIpOnAdapter", a.Ip, a.AdapterName)));
         string dhcpDetail = _dhcpServer.IsRunning
-            ? $"• Serveur DHCP actif sur « {_dhcpServer.AdapterName} » (pool {_dhcpServer.PoolStartText} – {_dhcpServer.PoolEndText})"
-            : "Serveur DHCP : inactif";
+            ? Loc.Fmt("Restore.DhcpActiveDetail", _dhcpServer.AdapterName,
+                _dhcpServer.PoolStartText, _dhcpServer.PoolEndText)
+            : Loc.Get("Restore.DhcpInactiveDetail");
         var answer = MessageBox.Show(this,
-            $"Restaurer la configuration réseau ?\n\nCe que l'application a posé :\n{aliasDetail}\n{dhcpDetail}\n\n" +
-            "Tout supprimer et couper le serveur DHCP ?",
-            "Restaurer la config réseau", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            Loc.Fmt("Restore.Confirm", Loc.Get("Restore.WhatHeader"), aliasDetail, dhcpDetail),
+            Loc.Get("Restore.Title"), MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes)
         {
             return;
@@ -508,11 +588,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Restauration échouée : {ex.Message}",
+            MessageBox.Show(this, Loc.Fmt("Restore.Failed", ex.Message),
                 "Device Finder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        StatusBar.Text = "Config réseau restaurée : serveur DHCP coupé, aucun alias posé par l'application.";
+        StatusBar.Text = Loc.Get("Restore.Done");
     }
 
     // ---------------------------------------------------------------- Serveur DHCP (option)
@@ -566,8 +646,7 @@ public partial class MainWindow : Window
         _settings.Save();
         if (changed && _dhcpServer.IsRunning && _dhcpServer.LeaseSeconds != seconds)
         {
-            StatusBar.Text =
-                $"Durée de bail : {item.Content} enregistrée — cliquez sur « Appliquer » pour la transmettre (option 51) aux prochains baux.";
+            StatusBar.Text = Loc.Fmt("Dhcp.LeaseComboHint", item.Content);
         }
     }
 
@@ -637,17 +716,17 @@ public partial class MainWindow : Window
         error = null;
         if (!IPAddress.TryParse((DhcpPoolStartBox.Text ?? "").Trim(), out var parsedStart))
         {
-            error = "Début de pool invalide (ex. 192.168.99.10).";
+            error = Loc.Get("Dhcp.BadPoolStart");
             return false;
         }
         if (!IPAddress.TryParse((DhcpPoolEndBox.Text ?? "").Trim(), out var parsedEnd))
         {
-            error = "Fin de pool invalide (ex. 192.168.99.20).";
+            error = Loc.Get("Dhcp.BadPoolEnd");
             return false;
         }
         if (!IPAddress.TryParse((DhcpServerIpBox.Text ?? "").Trim(), out var parsedServer))
         {
-            error = "IP du PC invalide (ex. 192.168.99.1).";
+            error = Loc.Get("Dhcp.BadServerIp");
             return false;
         }
         if (!DhcpServerService.IsValidPool(parsedServer, parsedStart, parsedEnd, out var poolError))
@@ -683,7 +762,7 @@ public partial class MainWindow : Window
         SaveDhcpConfig();
         if (!_dhcpServer.IsRunning)
         {
-            StatusBar.Text = "Configuration DHCP enregistrée (le serveur est inactif).";
+            StatusBar.Text = Loc.Get("Dhcp.ConfigSavedInactive");
             return;
         }
         // Relance avec la nouvelle configuration.
@@ -714,13 +793,13 @@ public partial class MainWindow : Window
         }
         if (_selectedAdapter is null)
         {
-            StatusBar.Text = "Sélectionnez d'abord une carte Ethernet.";
+            StatusBar.Text = Loc.Get("Common.SelectAdapterFirst");
             UncheckDhcpQuiet();
             return;
         }
         if (!TryGetDhcpConfig(out var serverIp, out var poolStart, out var poolEnd, out var error))
         {
-            StatusBar.Text = error ?? "Configuration DHCP invalide.";
+            StatusBar.Text = error ?? Loc.Get("Dhcp.InvalidConfig");
             UncheckDhcpQuiet();
             return;
         }
@@ -734,16 +813,16 @@ public partial class MainWindow : Window
         try
         {
             var adapter = _selectedAdapter;
-            StatusBar.Text = $"Préparation du serveur DHCP : pose de {serverIp} sur « {adapter.Name} »…";
+            StatusBar.Text = Loc.Fmt("Dhcp.EnsuringAddr", serverIp, adapter.Name);
             var ensure = await Task.Run(() => EnsureDhcpServerAddress(adapter, serverIp));
             switch (ensure)
             {
                 case DhcpEnsureResult.Cancelled:
-                    StatusBar.Text = "Serveur DHCP non activé (conflit de sous-réseau refusé).";
+                    StatusBar.Text = Loc.Get("Dhcp.CancelledByConflict");
                     UncheckDhcpQuiet();
                     return;
                 case DhcpEnsureResult.Failed:
-                    StatusBar.Text = $"Échec de la pose de l'adresse {serverIp} sur « {adapter.Name} » — serveur DHCP non activé.";
+                    StatusBar.Text = Loc.Fmt("Dhcp.EnsureFailed", serverIp, adapter.Name);
                     UncheckDhcpQuiet();
                     return;
             }
@@ -761,9 +840,7 @@ public partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     return new DhcpServerService.FirewallRuleResult(false,
-                        $"vérification pare-feu impossible ({ex.Message}). Créez la règle manuellement " +
-                        "(invite admin) : netsh advfirewall firewall add rule name=\"Device Finder DHCP\" " +
-                        "dir=in action=allow protocol=UDP localport=67");
+                        Loc.Fmt("Dhcp.FirewallCheckFailed", ex.Message));
                 }
             });
 
@@ -771,13 +848,14 @@ public partial class MainWindow : Window
             {
                 string fwNote = firewall.Ok
                     ? firewall.Message
-                    : $"ATTENTION PARE-FEU : {firewall.Message}";
-                StatusBar.Text = $"Serveur DHCP actif sur « {adapter.Name} » — pool {poolStart} – {poolEnd}, " +
-                    $"passerelle {serverIp}, bail {FormatLeaseSeconds(_dhcpServer.LeaseSeconds)} (option 51). {fwNote}";
+                    : Loc.Fmt("Dhcp.FirewallWarning", firewall.Message);
+                StatusBar.Text = Loc.Fmt("Dhcp.ActiveStatus",
+                    adapter.Name, poolStart, poolEnd, serverIp,
+                    FormatLeaseSeconds(_dhcpServer.LeaseSeconds), fwNote);
             }
             else
             {
-                StatusBar.Text = $"Échec du démarrage du serveur DHCP : {_dhcpServer.LastError}";
+                StatusBar.Text = Loc.Fmt("Dhcp.StartFailed", _dhcpServer.LastError);
                 UncheckDhcpQuiet();
             }
         }
@@ -806,7 +884,7 @@ public partial class MainWindow : Window
             await Task.Run(() => _aliasService.RemoveAliasesWithMac(AliasIpService.DhcpMarkerMac));
             if (wasRunning)
             {
-                StatusBar.Text = "Serveur DHCP désactivé et son adresse retirée de la carte.";
+                StatusBar.Text = Loc.Get("Dhcp.Disabled");
             }
         }
         finally
@@ -859,9 +937,8 @@ public partial class MainWindow : Window
         if (NetworkAdapterService.HasSubnetConflictOnOtherAdapter(adapter.Id, serverIp, out var conflict))
         {
             bool go = MessageBox.Show(this,
-                $"Conflit de sous-réseau détecté :\n{conflict}\n\n" +
-                $"Activer quand même le serveur DHCP (adresse {serverIp}) sur « {adapter.Name} » ?",
-                "Conflit de sous-réseau", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                Loc.Fmt("Conflict.DhcpConfirm", conflict, serverIp, adapter.Name),
+                Loc.Get("Conflict.Title"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
             if (!go)
             {
                 return DhcpEnsureResult.Cancelled;
@@ -882,10 +959,9 @@ public partial class MainWindow : Window
             return;
         }
         DhcpActiveBorder.Visibility = Visibility.Visible;
-        DhcpActiveText.Text =
-            $"Serveur DHCP actif sur « {_dhcpServer.AdapterName} » — " +
-            $"pool {_dhcpServer.PoolStartText} – {_dhcpServer.PoolEndText}, passerelle {_dhcpServer.ServerIpText}. " +
-            "Pense à le désactiver avant de te reconnecter à un réseau.";
+        DhcpActiveText.Text = Loc.Fmt("Dhcp.BannerActive",
+            _dhcpServer.AdapterName, _dhcpServer.PoolStartText, _dhcpServer.PoolEndText,
+            _dhcpServer.ServerIpText);
     }
 
     private void UpdateDhcpLeases() => DhcpLeasesView.ItemsSource = _dhcpServer.GetLeaseViews();
@@ -934,7 +1010,7 @@ public partial class MainWindow : Window
             if (device is null)
             {
                 DetailMac.Text = "—";
-                DetailVendor.Text = "Sélectionnez un device dans la liste.";
+                DetailVendor.Text = Loc.Get("Detail.SelectDevice");
                 DetailIp.Text = "—";
                 DetailMode.Text = "—";
                 DetailStatus.Text = "—";
@@ -961,7 +1037,7 @@ public partial class MainWindow : Window
                     a.DeviceMac != AliasIpService.DhcpMarkerMac
                     && a.Ip is not null && device.CurrentIp is not null
                     && a.Ip.Split('.').Take(3).SequenceEqual(device.CurrentIp.Split('.').Take(3)));
-            DetailAlias.Text = alias?.Ip ?? "aucune";
+            DetailAlias.Text = alias?.Ip ?? Loc.Get("Detail.NoAlias");
 
             var history = device.IpHistory.Reverse().ToList();
             DetailHistoryView.ItemsSource = history;
@@ -1071,7 +1147,7 @@ public partial class MainWindow : Window
         if (DeviceListView.SelectedItem is Device device)
         {
             Clipboard.SetText(device.Mac);
-            StatusBar.Text = $"MAC copiée : {device.Mac}";
+            StatusBar.Text = Loc.Fmt("Status.MacCopied", device.Mac);
         }
     }
 
@@ -1080,7 +1156,7 @@ public partial class MainWindow : Window
         if (DeviceListView.SelectedItem is Device device)
         {
             Clipboard.SetText(device.CurrentIp ?? "");
-            StatusBar.Text = $"IP copiée : {device.CurrentIp ?? "—"}";
+            StatusBar.Text = Loc.Fmt("Status.IpCopied", device.CurrentIp ?? "—");
         }
     }
 
@@ -1092,7 +1168,7 @@ public partial class MainWindow : Window
         }
         var config = GetWebConfig(device);
         await OpenUrlAsync(DeviceOpenerService.BuildUrl(device.CurrentIp, config.Protocol, config.Port));
-        StatusBar.Text = "Page ouverte dans le navigateur externe.";
+        StatusBar.Text = Loc.Get("Status.PageOpenedExternal");
     }
 
     private async void OpenSelectedDevice()
@@ -1107,13 +1183,13 @@ public partial class MainWindow : Window
         }
         if (_selectedAdapter is null)
         {
-            MessageBox.Show(this, "Sélectionnez d'abord une carte Ethernet.", "Device Finder",
+            MessageBox.Show(this, Loc.Get("Common.SelectAdapterFirst"), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (device.CurrentIp is null)
         {
-            StatusBar.Text = "Ce device n'a encore annoncé aucune IP.";
+            StatusBar.Text = Loc.Get("Open.NoIpYet");
             return;
         }
 
@@ -1127,30 +1203,30 @@ public partial class MainWindow : Window
                 device,
                 config.Protocol,
                 config.Port,
-                message => MessageBox.Show(this, message, "Conflit de sous-réseau",
+                message => MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
                     MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
                 message => Dispatcher.BeginInvoke(() => StatusBar.Text = message));
             switch (result.Outcome)
             {
                 case OpenOutcome.OpenedDirect:
                     await OpenUrlAsync(result.Url!);
-                    StatusBar.Text = $"Page ouverte : {result.Url}";
+                    StatusBar.Text = Loc.Fmt("Status.PageOpened", result.Url);
                     break;
                 case OpenOutcome.OpenedAfterAlias:
                     await OpenUrlAsync(result.Url!);
-                    StatusBar.Text = result.Message ?? $"Page ouverte : {result.Url}";
+                    StatusBar.Text = result.Message ?? Loc.Fmt("Status.PageOpened", result.Url);
                     break;
                 case OpenOutcome.Cancelled:
-                    StatusBar.Text = "Ouverture annulée (conflit de sous-réseau).";
+                    StatusBar.Text = Loc.Get("Open.CancelledByConflict");
                     break;
                 default:
-                    StatusBar.Text = result.Message ?? "Échec de l'ouverture.";
+                    StatusBar.Text = result.Message ?? Loc.Get("Open.Failed");
                     break;
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Erreur pendant l'ouverture : {ex.Message}", "Device Finder",
+            MessageBox.Show(this, Loc.Fmt("Open.Error", ex.Message), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -1181,14 +1257,14 @@ public partial class MainWindow : Window
         }
         if (_selectedAdapter is null)
         {
-            MessageBox.Show(this, "Sélectionnez d'abord une carte Ethernet.", "Device Finder",
+            MessageBox.Show(this, Loc.Get("Common.SelectAdapterFirst"), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var ips = ManualProbeService.ParseRange(ManualIpBox.Text, out var error);
         if (ips is null)
         {
-            StatusBar.Text = error ?? "Adresse invalide.";
+            StatusBar.Text = error ?? Loc.Get("Manual.InvalidAddress");
             return;
         }
 
@@ -1197,40 +1273,39 @@ public partial class MainWindow : Window
         try
         {
             var adapter = _selectedAdapter;
-            StatusBar.Text = $"Préparation du sous-réseau de {ips[0]} : pose de l'alias si nécessaire…";
+            StatusBar.Text = Loc.Fmt("Manual.Ensuring", ips[0]);
             var ensure = await Task.Run(() => _aliasService.EnsureAliasForSubnet(
                 adapter, ips[0], null,
-                message => MessageBox.Show(this, message, "Conflit de sous-réseau",
+                message => MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
                     MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
                 message => Dispatcher.BeginInvoke(() => StatusBar.Text = message)));
             if (ensure.Cancelled)
             {
-                StatusBar.Text = "Sonde annulée (conflit de sous-réseau).";
+                StatusBar.Text = Loc.Get("Manual.CancelledByConflict");
                 return;
             }
             if (!ensure.Ok)
             {
-                StatusBar.Text = ensure.Message ?? "Échec de l'ajout d'IP alias.";
+                StatusBar.Text = ensure.Message ?? Loc.Get("Alias.EnsureFailed");
                 return;
             }
 
-            StatusBar.Text = $"Sonde en cours : {ips.Count} adresse(s)…";
+            StatusBar.Text = Loc.Fmt("Manual.Probing", ips.Count);
             var sourceIp = ensure.AliasIp is not null
                 ? System.Net.IPAddress.Parse(ensure.AliasIp)
                 : adapter.PrimaryIpv4;
             var results = await ManualProbeService.ProbeAsync(ips, sourceIp);
-            var items = new List<ManualProbeItem>(results.Count);
+            _manualItems.Clear();
             foreach (var r in results)
             {
-                string status = r.PingOk
-                    ? "Joignable"
-                    : r.Mac is not null ? "Présente (ARP, pas de ping)" : "Aucune réponse";
-                items.Add(new ManualProbeItem
+                _manualItems.Add(new ManualProbeItem
                 {
                     Ip = r.Ip,
                     Mac = r.Mac ?? "—",
                     Vendor = r.Mac is not null ? _oui.LookupVendor(r.Mac) : "—",
-                    Status = status,
+                    StatusKind = r.PingOk
+                        ? ManualProbeStatus.Reachable
+                        : r.Mac is not null ? ManualProbeStatus.ArpOnly : ManualProbeStatus.NoResponse,
                 });
                 if (r.Mac is not null)
                 {
@@ -1238,15 +1313,15 @@ public partial class MainWindow : Window
                     OnObservation(r.Mac, r.Ip);
                 }
             }
-            ManualResultsView.ItemsSource = items;
 
             int alive = results.Count(r => r.PingOk || r.Mac is not null);
-            StatusBar.Text = $"Sonde terminée : {alive}/{results.Count} adresse(s) répondente(s)" +
-                (ensure.AliasIp is not null ? $" (alias {ensure.AliasIp})." : ".");
+            StatusBar.Text = ensure.AliasIp is not null
+                ? Loc.Fmt("Manual.DoneWithAlias", alive, results.Count, ensure.AliasIp)
+                : Loc.Fmt("Manual.Done", alive, results.Count);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Erreur pendant la sonde : {ex.Message}", "Device Finder",
+            MessageBox.Show(this, Loc.Fmt("Manual.Error", ex.Message), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -1267,7 +1342,7 @@ public partial class MainWindow : Window
             return;
         }
         await OpenUrlAsync($"http://{item.Ip}/");
-        StatusBar.Text = $"Page ouverte : http://{item.Ip}/";
+        StatusBar.Text = Loc.Fmt("Status.PageOpened", $"http://{item.Ip}/");
     }
 
     // ---------------------------------------------------------------- Navigateur intégré (WebView2)
@@ -1318,9 +1393,7 @@ public partial class MainWindow : Window
         {
             _browserUnavailable = true;
             BrowserUnavailablePanel.Visibility = Visibility.Visible;
-            BrowserUnavailableText.Text =
-                "Le navigateur intégré (WebView2) n'a pas pu démarrer : " + ex.Message +
-                " Les pages s'ouvrent dans le navigateur externe.";
+            BrowserUnavailableText.Text = Loc.Fmt("Browser.RuntimeFailed", ex.Message);
             return false;
         }
     }
@@ -1348,7 +1421,7 @@ public partial class MainWindow : Window
         if (!_settings.UseExternalBrowser)
         {
             // Runtime WebView2 absent : bascule explicite, jamais de téléchargement tenté.
-            StatusBar.Text = "Runtime WebView2 absent — ouverture dans le navigateur externe.";
+            StatusBar.Text = Loc.Get("Browser.MissingRuntimeStatus");
         }
         try
         {
@@ -1360,7 +1433,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Impossible d'ouvrir le navigateur : {ex.Message}", "Device Finder",
+            MessageBox.Show(this, Loc.Fmt("Browser.OpenFailed", ex.Message), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -1386,7 +1459,7 @@ public partial class MainWindow : Window
         var url = text.Contains("://", StringComparison.Ordinal) ? text : $"http://{text}";
         if (!await EnsureBrowserAsync())
         {
-            StatusBar.Text = "Runtime WebView2 absent — entrez l'URL depuis le navigateur externe.";
+            StatusBar.Text = Loc.Get("Browser.MissingRuntimeInput");
             return;
         }
         Browser.CoreWebView2!.Navigate(url);
@@ -1423,7 +1496,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Impossible d'ouvrir le navigateur : {ex.Message}", "Device Finder",
+            MessageBox.Show(this, Loc.Fmt("Browser.OpenFailed", ex.Message), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

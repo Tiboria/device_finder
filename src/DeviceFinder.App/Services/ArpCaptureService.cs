@@ -71,8 +71,9 @@ public sealed class ArpCaptureService : IDisposable
             if (_device is null)
             {
                 LastError = available.Count == 0
-                    ? $"aucun handle Npcap enumere (Npcap installe ?) - attendu {ExpectedDeviceName} pour [{adapter.Name}]"
-                    : $"handle Npcap introuvable pour [{adapter.Name}] (attendu {ExpectedDeviceName}) ; handles disponibles : {string.Join(", ", available)}";
+                    ? Loc.Fmt("ArpCapture.NoHandle", ExpectedDeviceName, adapter.Name)
+                    : Loc.Fmt("ArpCapture.HandleNotFound", adapter.Name, ExpectedDeviceName,
+                        string.Join(", ", available));
                 IsRunning = false;
                 return false;
             }
@@ -88,7 +89,7 @@ public sealed class ArpCaptureService : IDisposable
         }
         catch (Exception ex)
         {
-            LastError = $"ouverture de {ExpectedDeviceName} echouee : {ex.Message}";
+            LastError = Loc.Fmt("ArpCapture.OpenFailed", ExpectedDeviceName, ex.Message);
             IsRunning = false;
             Stop();
             return false;
@@ -172,7 +173,7 @@ public sealed class ArpCaptureService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"ARP: paquet ignoré : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"ARP: packet skipped: {ex.Message}");
         }
     }
 }

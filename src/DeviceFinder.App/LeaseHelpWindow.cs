@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using DeviceFinder.App.Services;
 
 namespace DeviceFinder.App;
 
@@ -10,13 +11,15 @@ namespace DeviceFinder.App;
 /// à côté de la liste de durée. Le concept de persistance du bail est un point
 /// de sécurité (l'équipement garde son IP après coupure du serveur) : il mérite
 /// un panneau lisible — titre, puces, texte à taille normale — pas une infobulle
-/// éphémère. Fermeture par Échap, la croix, ou le bouton.
+/// éphémère. Reconstruite à chaque ouverture : les textes sont traduits via
+/// <see cref="Loc"/> dans la langue active. Fermeture par Échap, la croix, ou le
+/// bouton.
 /// </summary>
 public sealed class LeaseHelpWindow : Window
 {
     public LeaseHelpWindow()
     {
-        Title = "Durée de bail DHCP — ce que ça change vraiment";
+        Title = Loc.Get("LeaseHelp.Title");
         SizeToContent = SizeToContent.WidthAndHeight;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -27,20 +30,19 @@ public sealed class LeaseHelpWindow : Window
 
         root.Children.Add(new TextBlock
         {
-            Text = "Pourquoi la durée de bail compte",
+            Text = Loc.Get("LeaseHelp.Heading"),
             FontSize = 15,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 10),
         });
 
-        AddBullet(root, "Le bail survit à la fermeture du serveur : l'équipement garde son IP jusqu'à expiration ou libération manuelle.");
-        AddBullet(root, "Court (5-10 min) : le banc redevient propre tout seul après chaque session.");
-        AddBullet(root, "Long (12-24 h) : convivial pour une démo prolongée, mais l'équipement gardera son IP même app fermée.");
+        AddBullet(root, Loc.Get("LeaseHelp.Bullet1"));
+        AddBullet(root, Loc.Get("LeaseHelp.Bullet2"));
+        AddBullet(root, Loc.Get("LeaseHelp.Bullet3"));
 
         root.Children.Add(new TextBlock
         {
-            Text = "La durée est transmise aux équipements dans l'option DHCP 51 (OFFER et ACK). " +
-                   "Elle est modifiable dans la liste « Durée de bail » ; cliquez sur « Appliquer » si le serveur tourne déjà.",
+            Text = Loc.Get("LeaseHelp.Footer"),
             FontSize = 12,
             Foreground = new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88)),
             TextWrapping = TextWrapping.Wrap,
@@ -49,7 +51,7 @@ public sealed class LeaseHelpWindow : Window
 
         var closeButton = new Button
         {
-            Content = "Fermer (Échap)",
+            Content = Loc.Get("LeaseHelp.Close"),
             Padding = new Thickness(14, 4, 14, 4),
             Margin = new Thickness(0, 14, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Right,

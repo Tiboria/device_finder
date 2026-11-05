@@ -57,11 +57,12 @@ public sealed class DeviceOpenerService
     {
         if (device.CurrentIp is null)
         {
-            return new OpenResult(OpenOutcome.Failed, Message: "IP inconnue pour ce device — laissez la détection continuer.");
+            return new OpenResult(OpenOutcome.Failed,
+                Message: Loc.Get("Open.NoIpYet"));
         }
         var deviceIp = device.CurrentIp;
         var url = BuildUrl(deviceIp, protocol, port);
-        progress?.Invoke($"Test de joignabilité de {deviceIp}…");
+        progress?.Invoke(Loc.Fmt("Open.TestingReachability", deviceIp));
         bool reachable = await ReachabilityMonitor.PingAsync(deviceIp, 900);
 
         string? aliasIp = null;
@@ -75,14 +76,14 @@ public sealed class DeviceOpenerService
             }
             if (!ensure.Ok)
             {
-                return new OpenResult(OpenOutcome.Failed, Message: ensure.Message ?? "Échec de l'ajout d'IP alias.");
+                return new OpenResult(OpenOutcome.Failed, Message: ensure.Message ?? Loc.Get("Alias.EnsureFailed"));
             }
             aliasIp = ensure.AliasIp;
 
             // Laisser le stack ARP/ping prendre en compte l'alias, puis re-tester.
             for (int attempt = 0; attempt < 10; attempt++)
             {
-                progress?.Invoke($"Device non encore joignable, nouvel essai ({attempt + 1}/10)…");
+                progress?.Invoke(Loc.Fmt("Open.Retrying", attempt + 1));
                 if (await ReachabilityMonitor.PingAsync(deviceIp, 900))
                 {
                     reachable = true;
@@ -95,6 +96,6 @@ public sealed class DeviceOpenerService
         return reachable
             ? new OpenResult(OpenOutcome.OpenedDirect, Url: url)
             : new OpenResult(OpenOutcome.OpenedAfterAlias, Url: url, AliasIp: aliasIp,
-                Message: $"Alias {aliasIp} posé (le device ne répond toujours pas au ping : page peut-être lente, sur un autre port, ou en HTTPS).");
+                Message: Loc.Fmt("Open.AliasAdded", aliasIp));
     }
 }

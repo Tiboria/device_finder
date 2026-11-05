@@ -109,15 +109,14 @@ public sealed class AliasIpService
         var existing = FindExistingAliasInSubnet(targetIp);
         if (existing is not null)
         {
-            progress?.Invoke($"Alias existant réutilisé : {existing.Ip} sur « {adapter.Name} ».");
+            progress?.Invoke(Loc.Fmt("Alias.Reused", existing.Ip, adapter.Name));
             return new AliasEnsureResult(true, false, existing.Ip, null);
         }
 
         if (NetworkAdapterService.HasSubnetConflictOnOtherAdapter(adapter.Id, IPAddress.Parse(targetIp), out var conflict))
         {
             bool go = confirmSubnetConflict(
-                $"Conflit de sous-réseau détecté :\n{conflict}\n\n" +
-                $"Ajouter quand même une adresse temporaire dans le /24 de {targetIp} sur « {adapter.Name} » ?");
+                Loc.Fmt("Conflict.AliasConfirm", conflict, targetIp, adapter.Name));
             if (!go)
             {
                 return new AliasEnsureResult(false, true, null, null);
@@ -131,19 +130,19 @@ public sealed class AliasIpService
             if (candidate is null)
             {
                 return new AliasEnsureResult(false, false, null,
-                    $"Aucune adresse libre trouvée dans le /24 de {targetIp} (plage .100–.199).");
+                    Loc.Fmt("Alias.NoFreeAddress", targetIp));
             }
             tried.Add(candidate);
-            progress?.Invoke($"Ajout de l'adresse temporaire {candidate} sur « {adapter.Name} »…");
+            progress?.Invoke(Loc.Fmt("Alias.Adding", candidate, adapter.Name));
             if (AddAlias(adapter, candidate, deviceMac, verify: true))
             {
                 return new AliasEnsureResult(true, false, candidate, null);
             }
             progress?.Invoke(
-                $"{candidate} refusé (adresse déjà utilisée ou conflit détecté par Windows) — essai avec une autre adresse ({attempt + 1}/{MaxAliasAttempts})…");
+                Loc.Fmt("Alias.RejectedByWindows", candidate, attempt + 1, MaxAliasAttempts));
         }
         return new AliasEnsureResult(false, false, null,
-            "Échec de l'ajout d'IP alias après plusieurs essais (voir messages d'état).");
+            Loc.Get("Alias.EnsureFailed"));
     }
 
     /// <summary>
@@ -158,7 +157,7 @@ public sealed class AliasIpService
         var (exitCode, output) = RunNetsh(args);
         if (exitCode != 0)
         {
-            StatusMessage?.Invoke($"netsh a échoué (code {exitCode}) : {TrimOutput(output)}");
+            StatusMessage?.Invoke(Loc.Fmt("Alias.NetshFailed", exitCode, TrimOutput(output)));
             return false;
         }
 
@@ -203,8 +202,8 @@ public sealed class AliasIpService
                 // nettoyage et essai avec le candidat suivant.
                 RunNetsh($"interface ipv4 delete address name=\"{adapter.Name}\" address={aliasIp} store=active");
                 StatusMessage?.Invoke(duplicate
-                    ? $"Windows a signalé {aliasIp} en doublon (DAD) — alias retiré, essai suivant."
-                    : $"{aliasIp} n'a pas pu être activée par Windows (conflit détecté ?) — alias retiré, essai suivant.");
+                    ? Loc.Fmt("Alias.DuplicateDetected", aliasIp)
+                    : Loc.Fmt("Alias.NotActivated", aliasIp));
                 return false;
             }
             LocalHostFilter.Refresh();
@@ -240,7 +239,7 @@ public sealed class AliasIpService
         if (!success)
         {
             // Une adresse ajoutée en store=active peut ne pas exister en store=persistent : pas une erreur.
-            StatusMessage?.Invoke($"Suppression de l'alias {record.Ip} : {TrimOutput(output)}");
+            StatusMessage?.Invoke(Loc.Fmt("Alias.RemoveFailed", record.Ip, TrimOutput(output)));
         }
         LocalHostFilter.Refresh();
         return true;
@@ -259,7 +258,7 @@ public sealed class AliasIpService
                 }
                 catch (Exception ex)
                 {
-                    StatusMessage?.Invoke($"Échec de la suppression de l'alias {record.Ip} : {ex.Message}");
+                    StatusMessage?.Invoke(Loc.Fmt("Alias.DeleteFailed", record.Ip, ex.Message));
                 }
             }
             _settings.Aliases.Clear();
@@ -288,7 +287,7 @@ public sealed class AliasIpService
             }
             catch (Exception ex)
             {
-                StatusMessage?.Invoke($"Échec de la suppression de l'alias {record.Ip} : {ex.Message}");
+                StatusMessage?.Invoke(Loc.Fmt("Alias.DeleteFailed", record.Ip, ex.Message));
             }
         }
         lock (_gate)
@@ -350,7 +349,7 @@ public sealed class AliasIpService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Alias: vérification de {ip} sur {adapterId} échouée : {ex.Message}");
+            Debug.WriteLine($"Alias: check of {ip} on {adapterId} failed: {ex.Message}");
             return AddressState.Absent;
         }
     }
@@ -372,7 +371,7 @@ public sealed class AliasIpService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Alias: vérification de {ip} sur {adapterId} échouée : {ex.Message}");
+            Debug.WriteLine($"Alias: check of {ip} on {adapterId} failed: {ex.Message}");
             return false;
         }
     }
@@ -389,7 +388,7 @@ public sealed class AliasIpService
             CreateNoWindow = true,
         };
         using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Impossible de lancer netsh.");
+            ?? throw new InvalidOperationException("Cannot start netsh.");
         string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
         process.WaitForExit(15_000);
         return (process.ExitCode, output);

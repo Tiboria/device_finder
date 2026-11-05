@@ -223,14 +223,12 @@ public sealed class DhcpServerService : IDisposable
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
         {
-            LastError = $"port {DhcpServerPort} déjà occupé par un autre serveur DHCP " +
-                "(service DHCP Windows, partage de connexion/ICS…) — désactivez-le pour utiliser le serveur intégré.";
+            LastError = Loc.Fmt("Dhcp.PortInUse", DhcpServerPort);
             return false;
         }
         catch (Exception ex)
         {
-            LastError = $"port {DhcpServerPort} indisponible ({ex.Message}) — " +
-                "un autre serveur DHCP (partage de connexion Windows, box…) est-il déjà actif ?";
+            LastError = Loc.Fmt("Dhcp.PortUnavailable", DhcpServerPort, ex.Message);
             return false;
         }
 
@@ -301,7 +299,16 @@ public sealed class DhcpServerService : IDisposable
 
     public sealed record FirewallRuleResult(bool Ok, string Message);
 
-    private const string FirewallRuleName = "Device Finder — DHCP entrant UDP 67";
+    // Nom de règle pare-feu NEUTRE EN LANGUE (identique fr/en) : la règle est
+    // recréée à chaque activation, un nom qui changerait avec la langue laisserait
+    // des doublons d'une langue à l'autre.
+    private const string FirewallRuleName = "Device Finder DHCP (UDP 67)";
+
+    /// <summary>Noms historiques de la règle, supprimés à chaque activation (migrations).</summary>
+    private static readonly string[] LegacyFirewallRuleNames =
+    {
+        "Device Finder — DHCP entrant UDP 67",
+    };
 
     /// <summary>
     /// Garantit la règle pare-feu autorisant l'UDP 67 entrant pour CET exécutable :
@@ -315,8 +322,12 @@ public sealed class DhcpServerService : IDisposable
     public static FirewallRuleResult EnsureInboundUdp67Rule()
     {
         // Retire l'éventuelle règle d'une session précédente (chemin d'exécutable
-        // périmé) : l'ajout ci-dessous la recrée à l'identique, sans accumulation.
-        RunNetsh($"advfirewall firewall delete rule name=\"{FirewallRuleName}\"");
+        // périmé, ancien nom de règle d'une version précédente) : l'ajout ci-dessous
+        // la recrée à l'identique, sans accumulation.
+        foreach (var name in LegacyFirewallRuleNames.Prepend(FirewallRuleName))
+        {
+            RunNetsh($"advfirewall firewall delete rule name=\"{name}\"");
+        }
 
         var program = Environment.ProcessPath;
         var add = "advfirewall firewall add rule " +
@@ -328,13 +339,10 @@ public sealed class DhcpServerService : IDisposable
         var (code, output) = RunNetsh(add);
         if (code == 0)
         {
-            return new FirewallRuleResult(true,
-                "Pare-feu : règle « UDP 67 entrant » en place pour l'application.");
+            return new FirewallRuleResult(true, Loc.Get("Dhcp.FirewallOk"));
         }
         return new FirewallRuleResult(false,
-            $"règle pare-feu UDP 67 impossible à créer ({TrimOutput(output)}). " +
-            $"Créez-la manuellement (invite admin) : netsh advfirewall firewall add rule " +
-            "name=\"Device Finder DHCP\" dir=in action=allow protocol=UDP localport=67");
+            Loc.Fmt("Dhcp.FirewallManual", TrimOutput(output)));
     }
 
     private static (int ExitCode, string Output) RunNetsh(string arguments)
@@ -349,7 +357,7 @@ public sealed class DhcpServerService : IDisposable
             CreateNoWindow = true,
         };
         using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Impossible de lancer netsh.");
+            ?? throw new InvalidOperationException("Cannot start netsh.");
         string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
         process.WaitForExit(15_000);
         return (process.ExitCode, output);
@@ -377,7 +385,7 @@ public sealed class DhcpServerService : IDisposable
                     .Select(l => new DhcpLeaseView(
                         l.Mac,
                         l.Ip.ToString(),
-                        "Attribuée (serveur arrêté)",
+                        Loc.Get("Dhcp.LeaseBoundStopped"),
                         l.ExpiresUtc.ToLocalTime().ToString("HH:mm:ss")))
                     .ToList();
             }
@@ -387,7 +395,7 @@ public sealed class DhcpServerService : IDisposable
                 .Select(l => new DhcpLeaseView(
                     l.Mac,
                     l.Ip.ToString(),
-                    l.State == DhcpLeaseState.Bound ? "Attribuée" : "Offerte",
+                    l.State == DhcpLeaseState.Bound ? Loc.Get("Dhcp.LeaseBound") : Loc.Get("Dhcp.LeaseOffered"),
                     l.ExpiresUtc.ToLocalTime().ToString("HH:mm:ss")))
                 .ToList();
         }
@@ -406,13 +414,13 @@ public sealed class DhcpServerService : IDisposable
         var sv = serverIp.GetAddressBytes();
         if (s[3] is 0 or 255 || e[3] is 0 or 255 || sv[3] is 0 or 255)
         {
-            error = "Les adresses réseau (.0) et de broadcast (.255) sont réservées.";
+            error = Loc.Get("Dhcp.ReservedAddresses");
             return false;
         }
         if (s[0] != e[0] || s[1] != e[1] || s[2] != e[2]
             || s[0] != sv[0] || s[1] != sv[1] || s[2] != sv[2])
         {
-            error = "Le pool et l'IP du PC doivent être dans un même sous-réseau /24.";
+            error = Loc.Get("Dhcp.NotSameSubnet");
             return false;
         }
         uint su = NetworkAdapterService.ToUint(start);
@@ -420,25 +428,25 @@ public sealed class DhcpServerService : IDisposable
         uint vu = NetworkAdapterService.ToUint(serverIp);
         if (su > eu)
         {
-            error = "Le début du pool doit précéder la fin.";
+            error = Loc.Get("Dhcp.StartAfterEnd");
             return false;
         }
         long size = eu - su + 1;
         if (size > MaxPoolSize)
         {
-            error = $"Pool trop grand : {size} adresses (maximum {MaxPoolSize}).";
+            error = Loc.Fmt("Dhcp.PoolTooLarge", size, MaxPoolSize);
             return false;
         }
         if (vu >= su && vu <= eu)
         {
-            error = $"L'IP du PC ({serverIp}) doit être en dehors du pool {start} – {end}.";
+            error = Loc.Fmt("Dhcp.ServerIpInsidePool", serverIp, start, end);
             return false;
         }
         foreach (var poolIp in PoolAddresses(start, end))
         {
             if (LocalHostFilter.IsLocalIp(poolIp.ToString()))
             {
-                error = $"{poolIp} est une adresse du PC local : le pool ne doit pas la contenir.";
+                error = Loc.Fmt("Dhcp.PoolContainsLocalIp", poolIp);
                 return false;
             }
         }
@@ -489,7 +497,7 @@ public sealed class DhcpServerService : IDisposable
                     Interlocked.Increment(ref _receiveErrors);
                     LastReceiveError = ex.Message;
                     StatusMessage?.Invoke(
-                        $"DHCP : erreur de réception n°{_receiveErrors} : {ex.Message}");
+                        Loc.Fmt("Dhcp.RecvError", _receiveErrors, ex.Message));
                     continue;
                 }
 
@@ -505,7 +513,7 @@ public sealed class DhcpServerService : IDisposable
                     Interlocked.Increment(ref _receiveErrors);
                     LastReceiveError = ex.Message;
                     StatusMessage?.Invoke(
-                        $"DHCP : traitement d'un datagramme échoué : {ex.Message}");
+                        Loc.Fmt("Dhcp.HandleError", ex.Message));
                 }
             }
         }, token);
@@ -528,9 +536,9 @@ public sealed class DhcpServerService : IDisposable
         if (packet is null)
         {
             Interlocked.Increment(ref _nonDhcp);
-            var diag = $"{reason} — diag : {FirstBytesHex(data)}";
+            var diag = Loc.Fmt("Dhcp.DiagSuffix", reason, FirstBytesHex(data));
             LastIgnoredDiagnostic = diag;
-            StatusMessage?.Invoke($"DHCP : datagramme non-DHCP ignoré (n° {_nonDhcp}) : {diag}");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.NonDhcpIgnored", _nonDhcp, diag));
             return;
         }
 
@@ -555,10 +563,10 @@ public sealed class DhcpServerService : IDisposable
             // Type 0 = option 53 introuvable : le cookie est là mais la zone
             // options n'a pas livré le type — le diagnostic hex tranche sur le banc.
             string hint = packet.MessageType == 0
-                ? "option 53 introuvable dans les options"
-                : "seuls DISCOVER/REQUEST/DECLINE/RELEASE sont traités";
+                ? Loc.Get("Dhcp.HintOption53Missing")
+                : Loc.Get("Dhcp.HintUnhandledType");
             StatusMessage?.Invoke(
-                $"DHCP : message de type {packet.MessageType} non traité — {hint}. Diag : {FirstBytesHex(data)}");
+                Loc.Fmt("Dhcp.UnknownType", packet.MessageType, hint, FirstBytesHex(data)));
             return;
         }
         if (!packet.RelayAddress.Equals(IPAddress.Any))
@@ -566,7 +574,7 @@ public sealed class DhcpServerService : IDisposable
             // Câble direct uniquement : jamais de client derrière un relais DHCP.
             Interlocked.Increment(ref _rejectedRelay);
             StatusMessage?.Invoke(
-                $"DHCP : requête de {packet.Mac} rejetée (derrière un relais, giaddr={packet.RelayAddress}) — liaison directe uniquement.");
+                Loc.Fmt("Dhcp.RelayRejected", packet.Mac, packet.RelayAddress));
             return;
         }
         if (LocalHostFilter.IsLocalMac(packet.Mac))
@@ -597,13 +605,13 @@ public sealed class DhcpServerService : IDisposable
         var ip = AllocateIp(packet);
         if (ip is null)
         {
-            StatusMessage?.Invoke($"DHCP : DISCOVER de {packet.Mac} ignoré — pool {_poolStart} – {_poolEnd} épuisé.");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.PoolExhausted", packet.Mac, _poolStart, _poolEnd));
             return;
         }
         Interlocked.Increment(ref _offersSent);
         SendReply(packet, messageType: 2, yiaddr: ip);
         DeviceObservation?.Invoke(packet.Mac, ip.ToString());
-        StatusMessage?.Invoke($"DHCP : OFFER {ip} → {packet.Mac} (en attente de confirmation du client).");
+        StatusMessage?.Invoke(Loc.Fmt("Dhcp.OfferSent", ip, packet.Mac));
         LeasesChanged?.Invoke();
     }
 
@@ -634,7 +642,7 @@ public sealed class DhcpServerService : IDisposable
             Interlocked.Increment(ref _acksSent);
             SendReply(packet, messageType: 5, yiaddr: lease.Ip);
             DeviceObservation?.Invoke(packet.Mac, lease.Ip.ToString());
-            StatusMessage?.Invoke($"DHCP : ACK {lease.Ip} → {packet.Mac} — adresse attribuée.");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.AckSent", lease.Ip, packet.Mac));
             LeasesChanged?.Invoke();
         }
         else
@@ -650,7 +658,7 @@ public sealed class DhcpServerService : IDisposable
             }
             Interlocked.Increment(ref _naksSent);
             SendReply(packet, messageType: 6, yiaddr: IPAddress.Any);
-            StatusMessage?.Invoke($"DHCP : NAK envoyé à {packet.Mac} (aucune offre correspondante).");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.NakSent", packet.Mac));
             LeasesChanged?.Invoke();
         }
     }
@@ -666,12 +674,12 @@ public sealed class DhcpServerService : IDisposable
         }
         if (removed)
         {
-            StatusMessage?.Invoke($"DHCP : {kind} de {packet.Mac} — bail libéré.");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.LeaseReleased", kind, packet.Mac));
             LeasesChanged?.Invoke();
         }
         else
         {
-            StatusMessage?.Invoke($"DHCP : {kind} de {packet.Mac} reçu sans bail correspondant — ignoré (compté).");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.ReleaseNoLease", kind, packet.Mac));
         }
     }
 
@@ -855,7 +863,7 @@ public sealed class DhcpServerService : IDisposable
         }
         catch (Exception ex)
         {
-            StatusMessage?.Invoke($"DHCP : échec de l'envoi de la réponse ({ex.Message}).");
+            StatusMessage?.Invoke(Loc.Fmt("Dhcp.SendFailed", ex.Message));
         }
     }
 
@@ -891,11 +899,11 @@ public sealed class DhcpServerService : IDisposable
     {
         int head = Math.Min(32, data.Length);
         var sb = new System.Text.StringBuilder();
-        sb.Append(data.Length).Append(" octets : tête=")
+        sb.Append(data.Length).Append(Loc.Get("Dhcp.DiagBytes")).Append(' ')
           .Append(BitConverter.ToString(data, 0, head));
         if (data.Length > 236)
         {
-            sb.Append(" · cookie/options(236+)=")
+            sb.Append(" · ").Append(Loc.Get("Dhcp.DiagCookie")).Append('=')
               .Append(BitConverter.ToString(data, 236, Math.Min(24, data.Length - 236)));
         }
         return sb.ToString();
@@ -914,24 +922,24 @@ public sealed class DhcpServerService : IDisposable
         reason = null;
         if (data.Length < 240)
         {
-            reason = $"BOOTP trop court : {data.Length} octets reçus, 240 minimum";
+            reason = Loc.Fmt("Dhcp.RejectTooShort", data.Length);
             return null;
         }
         // Paquet BOOTREQUEST IPv4/Ethernet uniquement.
         if (data[0] != 1 || data[1] != 1 || data[2] != 6)
         {
-            reason = $"pas une requête BOOTP/Ethernet : op={data[0]}, htype={data[1]}, hlen={data[2]}";
+            reason = Loc.Fmt("Dhcp.RejectNotBootp", data[0], data[1], data[2]);
             return null;
         }
         if (data[236] != 0x63 || data[237] != 0x82 || data[238] != 0x53 || data[239] != 0x63)
         {
-            reason = $"cookie DHCP absent : octets 236-239 = {data[236]:X2} {data[237]:X2} {data[238]:X2} {data[239]:X2} (63 82 53 63 attendus)";
+            reason = Loc.Fmt("Dhcp.RejectCookie", data[236], data[237], data[238], data[239]);
             return null;
         }
         var mac = string.Join(":", Enumerable.Range(0, 6).Select(i => data[28 + i].ToString("X2")));
         if (mac == "00:00:00:00:00:00")
         {
-            reason = "chaddr nulle";
+            reason = Loc.Get("Dhcp.RejectNullChaddr");
             return null;
         }
         var packet = new DhcpPacket

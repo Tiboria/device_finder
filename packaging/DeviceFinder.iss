@@ -1,6 +1,7 @@
-﻿; Device Finder — installeur hors-ligne (Inno Setup 6)
+﻿; Device Finder — installeur hors-ligne (Inno Setup 6), multilingue FR/EN
 ; Génère publish\DeviceFinder-Setup.exe via packaging\build-release.ps1 (ou ISCC.exe).
-; Interface en français uniquement, aucun téléchargement : tout est embarqué.
+; La page de choix de langue est présélectionnée sur la langue de l'OS ; tout est
+; embarqué, aucun téléchargement.
 
 #ifndef AppVersion
 #define AppVersion "1.0.0"
@@ -37,12 +38,29 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 
 [Languages]
-; Interface française unique : aucune page de choix de langue
+; Le français est présélectionné sur un OS français (détection locale Inno).
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+; FR
+fr.NpcapTask=Installer Npcap (détection ARP des équipements en IP fixe) — recommandé
+fr.DetectionGroup=Composants de détection :
+fr.ShortcutsGroup=Raccourcis :
+fr.DesktopTask=Créer un raccourci sur le bureau
+fr.UninstallShortcut=Désinstaller {#AppName}
+fr.NpcapRunDesc=Installer Npcap
+; EN
+en.NpcapTask=Install Npcap (ARP detection of fixed-IP devices) — recommended
+en.DetectionGroup=Detection components:
+en.ShortcutsGroup=Shortcuts:
+en.DesktopTask=Create a desktop shortcut
+en.UninstallShortcut=Uninstall {#AppName}
+en.NpcapRunDesc=Install Npcap
 
 [Tasks]
-Name: "npcap"; Description: "Installer Npcap (détection ARP des équipements en IP fixe) — recommandé"; GroupDescription: "Composants de détection :"
-Name: "desktopicon"; Description: "Créer un raccourci sur le bureau"; GroupDescription: "Raccourcis :"; Flags: checkedonce
+Name: "npcap"; Description: "{cm:NpcapTask}"; GroupDescription: "{cm:DetectionGroup}"
+Name: "desktopicon"; Description: "{cm:DesktopTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Flags: checkedonce
 
 [Files]
 ; Application self-contained : le runtime .NET 8 est embarqué, aucun prérequis.
@@ -52,10 +70,10 @@ Source: "{#NpcapSource}"; DestDir: "{tmp}"; Flags: deleteafterinstall ignorevers
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{group}\Désinstaller {#AppName}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 ; Npcap : assistant GUI (mode accepté), lancé à la fin de l'installation si la case est cochée.
 ; Npcap demande lui-même l'élévation ; l'installeur tourne déjà en admin.
-Filename: "{tmp}\{#NpcapInstaller}"; Description: "Installer Npcap"; Tasks: npcap; Flags: skipifsilent nowait
+Filename: "{tmp}\{#NpcapInstaller}"; Description: "{cm:NpcapRunDesc}"; Tasks: npcap; Flags: skipifsilent nowait

@@ -39,6 +39,12 @@ public sealed class AppSettings
     public string? SelectedAdapterId { get; set; }
 
     /// <summary>
+    /// Langue de l'interface : « auto » (défaut = langue de l'OS), « fr-FR » ou
+    /// « en-US ». Persisté dès que l'utilisateur choisit explicitement.
+    /// </summary>
+    public string Language { get; set; } = Loc.Auto;
+
+    /// <summary>
     /// Vrai = ouvrir les pages dans le navigateur externe au lieu du navigateur
     /// intégré WebView2. Faux par défaut (navigateur intégré).
     /// </summary>
@@ -88,7 +94,7 @@ public sealed class AppSettings
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Settings: échec du chargement : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Settings: load failed: {ex.Message}");
         }
         return new AppSettings();
     }
@@ -102,7 +108,7 @@ public sealed class AppSettings
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Settings: échec de la sauvegarde : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Settings: save failed: {ex.Message}");
         }
     }
 }

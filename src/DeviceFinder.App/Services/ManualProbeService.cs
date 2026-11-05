@@ -27,14 +27,14 @@ public static class ManualProbeService
         text = (text ?? "").Trim();
         if (text.Length == 0)
         {
-            error = "Saisissez une adresse IP ou une plage (ex. 192.168.1.50 ou 192.168.1.50-60).";
+            error = Loc.Get("Manual.EmptyInput");
             return null;
         }
 
         var parts = text.Split('-');
         if (parts.Length is < 1 or > 2 || !IPAddress.TryParse(parts[0].Trim(), out var first))
         {
-            error = $"Adresse invalide : « {text} ».";
+            error = Loc.Fmt("Manual.InvalidRange", text);
             return null;
         }
         var firstBytes = first.GetAddressBytes();
@@ -53,7 +53,7 @@ public static class ManualProbeService
                 var secondBytes = second.GetAddressBytes();
                 if (secondBytes[0] != firstBytes[0] || secondBytes[1] != firstBytes[1] || secondBytes[2] != firstBytes[2])
                 {
-                    error = "La plage doit rester dans un même sous-réseau /24 (ex. 192.168.1.50-192.168.1.60).";
+                    error = Loc.Get("Manual.NotSameSubnet");
                     return null;
                 }
                 lastOctet = secondBytes[3];
@@ -65,19 +65,19 @@ public static class ManualProbeService
             }
             else
             {
-                error = $"Fin de plage invalide : « {secondText} ».";
+                error = Loc.Fmt("Manual.InvalidRangeEnd", secondText);
                 return null;
             }
 
             if (lastOctet < firstBytes[3])
             {
-                error = "La fin de plage doit être supérieure ou égale au début.";
+                error = Loc.Get("Manual.EndBeforeStart");
                 return null;
             }
             int count = lastOctet - firstBytes[3] + 1;
             if (count > MaxAddresses)
             {
-                error = $"Plage trop grande : {count} adresses (maximum {MaxAddresses}).";
+                error = Loc.Fmt("Manual.RangeTooLarge", count, MaxAddresses);
                 return null;
             }
             ips = new List<string>(count);
@@ -95,7 +95,7 @@ public static class ManualProbeService
         {
             if (LocalHostFilter.IsLocalIp(ip))
             {
-                error = $"{ip} est une adresse du PC local.";
+                error = Loc.Fmt("Manual.IsLocalAddress", ip);
                 return null;
             }
         }

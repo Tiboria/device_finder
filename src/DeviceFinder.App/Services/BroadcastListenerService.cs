@@ -103,7 +103,7 @@ public sealed class BroadcastListenerService : IDisposable
             catch (Exception ex)
             {
                 // Un port peut être déjà occupé (pile Windows pour NBNS, etc.) : on dégrade sans bloquer.
-                System.Diagnostics.Debug.WriteLine($"Écoute {name} (port {port}) indisponible : {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"Listen {name} (port {port}) unavailable: {ex.Message}");
             }
         }
         IsRunning = true;
@@ -176,7 +176,7 @@ public sealed class BroadcastListenerService : IDisposable
                 catch (SocketException ex)
                 {
                     // Reset (port ICMP unreachable) ou fermeture : petite pause puis on continue.
-                    System.Diagnostics.Debug.WriteLine($"Écoute {listenerName} : {ex.SocketErrorCode}");
+                    System.Diagnostics.Debug.WriteLine($"Listen {listenerName}: {ex.SocketErrorCode}");
                     if (token.IsCancellationRequested) break;
                 }
                 catch (Exception)
@@ -207,7 +207,7 @@ public sealed class BroadcastListenerService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Écoute {listenerName} : résolution MAC échouée : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Listen {listenerName}: MAC resolution failed: {ex.Message}");
         }
     }
 }

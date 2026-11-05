@@ -106,7 +106,7 @@ public static class LocalHostFilter
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"LocalHostFilter: énumération réseau échouée : {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"LocalHostFilter: network enumeration failed: {ex.Message}");
         }
         _macs = macs;
         _ips = ips;

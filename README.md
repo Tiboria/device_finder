@@ -1,316 +1,177 @@
-# Device Finder — détection des équipements RJ45
+# Device Finder — RJ45 device detection
 
-Application de bureau Windows (C# / .NET 8, WPF) destinée aux techniciens qui
-configurent un équipement réseau neuf ou remis à zéro branché **directement sur la
-carte Ethernet du PC** : elle détecte l'équipement par son **adresse MAC** quel que
-soit son état IP (fixe hors sous-réseau, DHCP sans serveur, APIPA) et ouvre sa page
-web d'administration en un clic.
+> English documentation. Version française : `README.fr.md`.
 
-## Environnement de développement hybride
+A Windows desktop application (C# / .NET 8, WPF) for technicians who set up a
+brand-new or factory-reset network device (IP camera, router, switch, access
+point, NVR…) plugged **directly into the PC's Ethernet port**: it detects the
+device by its **MAC address** whatever its IP state (fixed IP outside the local
+subnet, DHCP with no server, APIPA) and opens its web administration page in
+one click.
 
-- Le code est écrit et compilé depuis Linux : `EnableWindowsTargeting=true` dans le
-  fichier projet permet à `dotnet build` de produire les binaires WPF.
-- L'exécution et les tests se font sur Windows (VM ou PC physique) uniquement.
+## Hybrid development environment
 
-## Build et publication
+- The code is written and compiled from Linux: `EnableWindowsTargeting=true`
+  in the project file lets `dotnet build` produce WPF binaries.
+- Execution and testing happen on Windows only (VM or physical PC).
+
+## Internationalization (v1.0)
+
+The UI ships in **French and English**. The language selector at the top of
+the window switches **on the fly** (no restart); the choice is persisted in
+`%APPDATA%\DeviceFinder\settings.json`. Until you pick explicitly, the
+setting stays `auto` and follows the **OS language** at every launch. The
+installer is bilingual too, pre-selecting the OS language.
+
+## Build and publishing
 
 ```bash
-# Compilation (contrôle sous Linux)
+# Build (control from Linux)
 dotnet build DeviceFinder.sln
 
-# Livrable de test : publication self-contained, aucun .NET à préinstaller sur la cible
-# (-p:DebugType=none : aucun .pdb émis, donc aucun chemin de la machine de build
-#  dans le livrable)
+# Test deliverable: self-contained publish, no .NET to preinstall on the target
+# (-p:DebugType=none: no .pdb emitted, so no build-machine paths in the
+#  deliverable)
 dotnet publish src/DeviceFinder.App/DeviceFinder.App.csproj -c Release -r win-x64 \
     --self-contained true -p:DebugType=none -o publish/DeviceFinder-win-x64
 ```
 
-La sortie à copier sur le PC Windows est `publish/DeviceFinder-win-x64/`
-(`DeviceFinder.exe` + le runtime .NET 8 embarqué). L'application exige l'élévation
-UAC (manifest `requireAdministrator`) car elle modifie la configuration réseau.
+The folder to copy to the Windows PC is `publish/DeviceFinder-win-x64/`
+(`DeviceFinder.exe` + the embedded .NET 8 runtime). The application requires
+UAC elevation (`requireAdministrator` manifest) because it changes the network
+configuration.
 
-### Génération des deux livrables de release (sur le PC Windows du banc)
+### Generating the two release deliverables (on the bench Windows PC)
 
 ```powershell
-# Prérequis : SDK .NET 8 et Inno Setup 6 — aucune connexion internet requise
+# Prerequisites: .NET 8 SDK and Inno Setup 6 — no internet connection required
 powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
 ```
 
-Le script publie en self-contained sans PDB, lit la version dans l'assembly
-publié, puis produit dans `publish\` :
+The script publishes self-contained without PDBs, reads the version from the
+published assembly, then produces in `publish\`:
 
-- **`DeviceFinder-Setup.exe`** — installeur Inno Setup tout-en-un : installe
-  l'application dans Programmes (ou le dossier de ton choix), crée les raccourcis
-  menu Démarrer et bureau, propose **une case « Installer Npcap » cochée par
-  défaut** (assistant Npcap lancé à la fin de l'installation), et un
-  désinstalleur propre. Rien à télécharger : le runtime .NET 8 et l'installeur
-  Npcap sont embarqués dans le Setup. Npcap n'est **pas** retiré à la
-  désinstallation de l'app (il a son propre désinstalleur, et peut servir à
-  d'autres outils).
-- **`DeviceFinder-portable-win-x64.zip`** — version portable : un dossier à
-  décompresser sur une clé USB et à lancer directement (`DeviceFinder.exe`),
-  sans installation ni prérequis (mode banc actuel ; l'installeur Npcap reste
-  embarqué dans l'exe, extractible au premier besoin via le bouton dédié).
+- **`DeviceFinder-Setup.exe`** — all-in-one Inno Setup installer: installs the
+  app into Program Files (or a folder of your choice), creates Start menu and
+  desktop shortcuts, offers an **"Install Npcap" checkbox checked by default**
+  (Npcap wizard launched at the end of installation), and a clean uninstaller.
+  Nothing to download: the .NET 8 runtime and the Npcap installer are embedded
+  in the Setup. Npcap is **not** removed when uninstalling the app (it has its
+  own uninstaller and may serve other tools).
+- **`DeviceFinder-portable-win-x64.zip`** — portable version: a folder to
+  unzip on a USB stick and run directly (`DeviceFinder.exe`), no installation,
+  no prerequisites (current bench mode; the Npcap installer stays embedded in
+  the exe, extractable on first need via the dedicated button).
 
-## Si Windows bloque l'application
+## If Windows blocks the application
 
-`DeviceFinder.exe` et `DeviceFinder-Setup.exe` ne sont pas signés numériquement
-(un certificat de signature coûte cher et rien ici ne l'impose). Sans
-signature ni « réputation », Windows peut afficher un écran bleu
-**« Windows a protégé votre ordinateur »** (SmartScreen) ou, sur un Windows 11
-récent, un blocage du **Contrôle intelligent des applications**. C'est un filtre
-de précaution lié à la notoriété du fichier, pas une détection de menace ni un
-problème dans l'application : le binaire vient de ta propre chaîne de build.
+`DeviceFinder.exe` and `DeviceFinder-Setup.exe` are not digitally signed (a
+signing certificate is expensive and nothing here requires one). Without a
+signature or "reputation", Windows may show a blue screen **"Windows protected
+your PC"** (SmartScreen) or, on a recent Windows 11, a Smart App Control
+block. This is a precaution filter based on file notoriety, not a malware
+detection or a problem in the application: the binary comes from your own
+build chain.
 
-- **Vérifier** que le fichier vient bien de toi : clic droit sur l'exe →
-  Propriétés → onglet Détails (produit « Device Finder », éditeur « Tiboria »,
-  version attendue), et comparer sa taille entre la clé et `publish\`.
-- **Autoriser** (SmartScreen) : dans l'écran bleu, cliquer
-  « Informations complémentaires » puis « Exécuter quand même ».
-- **Autoriser** (Contrôle intelligent des applications) : Paramètres →
-  Confidentialité et sécurité → Sécurité Windows → Contrôle des applications et
-  du navigateur → paramètres du Contrôle intelligent des applications → le
-  désactiver (il est verrouillé pendant un temps après l'installation de
-  Windows ; si le sélecteur est grisé, il s'ouvre après un délai ou via
-  l'Historique des protections).
+- **Verify** the file is yours: right-click the exe → Properties → Details tab
+  (product "Device Finder", publisher "Tiboria", expected version), and
+  compare its size between the stick and `publish\`.
+- **Allow** (SmartScreen): on the blue screen, click "More info" then
+  "Run anyway".
+- **Allow** (Smart App Control): Settings → Privacy & security → Windows
+  Security → App & browser control → Smart App Control settings → turn it
+  off (it is locked for a while after Windows setup; if the toggle is greyed
+  out, it unlocks after a delay or through Protection history).
 
-Une fois lancée une première fois, l'application ne redéclenchera plus ce
-blocage.
+Once launched a first time, the application will not trigger this block again.
 
-## Npcap (capture ARP)
+## Npcap (ARP capture)
 
-La capture des trames ARP nécessite Npcap. Sans Npcap, l'application fonctionne en
-mode dégradé (écoute passive des broadcasts, scan APIPA, mode IP manuelle) et
-affiche un bandeau « Capture ARP indisponible ».
+ARP frame capture requires Npcap. Without it, the application runs in
+degraded mode (passive broadcast listening, APIPA scan, manual IP mode) and
+shows an "ARP capture unavailable" banner.
 
-L'installeur `npcap-1.88.exe` est **embarqué en ressource dans l'exécutable** :
-un seul dossier à copier sur clé USB. Si Npcap est absent, le bouton
-« Installer Npcap » extrait l'installeur vers `%TEMP%\DeviceFinder` et lance
-l'assistant en mode GUI ; la capture démarre ensuite sans redémarrer
-l'application. En mode silencieux, l'option « install for Nmap-compatible mode »
-n'est pas passée (donc désactivée). Npcap reste une option de détection étendue,
-jamais un prérequis.
+The `npcap-1.88.exe` installer is **embedded as a resource in the
+executable**: a single folder to copy on a USB stick. If Npcap is missing, the
+"Install Npcap" button extracts the installer to `%TEMP%\DeviceFinder` and
+launches the GUI wizard; the capture then starts without restarting the
+application. In silent mode, the "install for Nmap-compatible mode" option is
+not passed (therefore disabled). Npcap remains an extended-detection option,
+never a prerequisite.
 
-## État d'avancement
+## How it works (summary)
 
-- **Étape 1 (MVP) — validée sur PC physique** : sélection de carte Ethernet,
-  écoute passive des broadcasts (SSDP, WS-Discovery/ONVIF, mDNS, NBNS), capture
-  ARP via Npcap, liste des devices (MAC, constructeur via base OUI IEEE
-  embarquée, IP, mode déduit, pastille joignable, dernière vue), copie MAC/IP,
-  ouverture de la page web dans le navigateur externe avec ajout automatique
-  d'IP alias et avertissement en cas de conflit de sous-réseau.
-- **Étape 2 — validée**, durcie après le test réel du 04/11/2026 :
-  - exclusion de la machine locale de la liste (toutes ses MAC et IPv4, toutes
-    cartes confondues, rafraîchies périodiquement) ;
-  - nettoyage des alias à la fermeture + détection au démarrage des résidus
-    d'une session précédente (bandeau rouge « Supprimer ces alias ») ;
-  - robustesse de l'alias : SendARP avant pose (IP locales exclues),
-    double-clic idempotent (réutilisation de l'alias déjà posé dans le /24),
-    vérification DAD post-pose (poll jusqu'à 4 s) — si Windows refuse l'adresse
-    ou la signale en doublon, retrait et candidat suivant ;
-  - mode « IP manuelle » : saisie d'une IP ou d'une petite plage
-    (`10.0.0.50`, `192.168.1.50-60`, `172.16.0.10-172.16.0.20`), pose d'alias,
-    sonde ping/SendARP, résultats avec MAC/constructeur, ouverture de la page
-    web en double-clic — pleinement utilisable sans Npcap ;
-  - scan APIPA périodique du 169.254.0.0/16 via SendARP (parallélisé à 128,
-    lié à la carte sélectionnée, durée du balayage affichée) ;
-  - installeur Npcap embarqué dans l'exe (extraction + assistant GUI) ;
-  - bouton « Restaurer la config réseau ».
-- **Correctifs issus du test réel du 04/11/2026** (PC hôte en WiFi sur le même
-  LAN que le device + câble direct) :
-  - parsing ARP strict : dans « who-has X tell Y » seul le couple (MAC émetteur,
-    IP Y) est enregistré, jamais l'IP cible X ; dans les réponses « is-at »,
-    (MAC du répondant, IP du répondant) — l'IP cherchée ne peut plus se
-    retrouver attribuée à une mauvaise MAC ;
-  - ciblage strict : l'écoute des broadcasts n'accepte que les datagrammes
-    arrivés sur la carte sélectionnée (IP_PKTINFO) et la résolution MAC via
-    SendARP part de l'IP de cette carte (plus de dérive via la WiFi/proxy-ARP) ;
-    la capture ARP s'attache au handle Npcap exact de la carte ;
-  - sélecteur de cartes : les cartes virtuelles (VMware, VirtualBox, Hyper-V,
-    TAP/VPN, loopback, Npcap) sont filtrées, seules les cartes physiques sont
-    proposées (marquées « virtuelle » en secours si aucune carte physique) ;
-  - fusion par MAC : une seule entrée par MAC, l'IP confirmée la plus récente
-    remplace l'ancienne (qui part dans l'historique).
-- **Étape 3 — validée sur banc réel le 04/11 (commit 2aca39d)** :
-  - navigateur intégré WebView2 (onglet « Navigateur » : retour/avant/actualiser,
-    barre d'adresse) ; bascule en un clic vers le navigateur externe, case
-    « Toujours utiliser le navigateur externe » persistée ; si le runtime
-    WebView2 manque, bascule automatique vers le navigateur externe avec un
-    message explicite — aucun téléchargement tenté ;
-  - protocole (http/https) et port par device (liste libre : 80, 443, 8000,
-    8080, 8081, 8443), persistés par MAC, aperçu de l'URL dans le panneau ;
-  - panneau de détail : MAC, constructeur, IP actuelle, mode, état, première/
-    dernière vue, IP alias posée pour ce device, historique des IP vues.
-- **Correctif régression étape 3 (détection muette sur banc à une seule carte)** :
-  - cause : la carte était sélectionnée pendant la suppression des événements,
-    et re-sélectionner la même carte ne déclenche pas `SelectionChanged` —
-    `RestartDetection` n'était jamais appelé au démarrage, aucun service
-    d'écoute ne tournait. Il est désormais appelé explicitement au chargement
-    et au rafraîchissement des cartes ;
-  - match du handle Npcap sur le GUID nu (avec ou sans accolades, casse
-    ignorée), avec liste des handles disponibles dans le message d'erreur ;
-  - filtre d'arrivée des broadcasts : comparaison aux DEUX index de la carte
-    (NET_IFINDEX via `GetAdapterIndex` P/Invoke et index IPv4 historique, qui
-    peuvent différer) — plus de rejet systémique des datagrammes ;
-  - observabilité permanente (ligne dédiée dans la barre de statut) : carte
-    sélectionnée, état de la capture ARP (handle ouvert vs attendu, échec avec
-    message, Npcap absent), compteur de trames vues/rejetées, activité des
-    broadcasts (reçus/rejetés/résolus). Un incident muet n'est plus possible.
-- Icône applicative : `app.ico` embarquée (icône de l'exécutable via
-  `<ApplicationIcon>` et icône de la fenêtre principale).
-- **Étape 4 — validée sur banc réel le 04/11 au soir : mini-serveur DHCP optionnel (désactivé par défaut)** :
-  - panneau dédié dans l'onglet Détection : case d'activation, pool configurable
-    (par défaut 192.168.99.10 – 192.168.99.20 /24, sous-réseau volontairement peu
-    utilisé) et IP du PC sur ce /24 (192.168.99.1 par défaut), persistés dans les
-    paramètres ;
-  - à l'activation : pose automatique de l'IP du PC sur la carte sélectionnée en
-    alias marqué (même robustesse que les alias de device : SendARP, vérification
-    DAD, confirmation en cas de conflit de sous-réseau avec une autre carte active) ;
-  - le serveur (UDP 67) ne répond **qu'aux DHCPDISCOVER de la transaction du pool
-    (la carte sélectionnée)** : le socket écoute sur 0.0.0.0:67 et le ciblage
-    de carte repose sur le scoping des réponses — l'OFFER part en broadcast
-    dirigé du /24 du pool (sous-réseau qui n'existe que sur la carte
-    sélectionnée, l'alias), donc un DISCOVER venu d'une autre carte (WiFi/VPN)
-    ne voit jamais l'OFFER et ne peut pas compléter sa transaction ; les
-    réponses (OFFER/ACK/NAK)
-    partent en broadcast dirigé vers le /24 du pool : elles sortent forcément par
-    la carte qui porte le sous-réseau, jamais par la route par défaut (WiFi/VPN) ;
-  - transaction DHCP complète : OFFER (honore l'IP demandée si elle est libre),
-    REQUEST/ACK (bail 1 h, T1/T2), NAK, DECLINE/RELEASE ; adresse d'offre choisie
-    comme la première libre du pool (pas déjà allouée, pas une IP locale, aucun
-    répondant SendARP) ; bail par MAC, OFFER non confirmée libérée après 60 s ;
-  - la transaction révèle la MAC et l'IP attribuée : l'équipement apparaît dans la
-    liste avec le mode « DHCP » (sticky : les observations ARP suivantes ne le
-    requalifient pas en « Fixe ») ; la passerelle attribuée est l'IP du PC ;
-  - bandeau d'avertissement permanent en haut de la fenêtre tant que le serveur
-    tourne (« Serveur DHCP actif sur « carte »… ») avec bouton de désactivation ;
-  - coupe automatique à la fermeture et au changement de carte ; l'adresse du
-    serveur est un alias tracé : le nettoyage à la fermeture, la détection de
-    résidus au démarrage et le bouton « Restaurer la config réseau » (qui affiche
-    aussi l'état DHCP on/off) la couvrent ;
-  - liste des baux en temps réel (MAC, IP, Offerte/Attribuée, expiration) et
-    compteurs permanents dans la barre de statut ;
-  - **correctif « serveur sourd » (banc, device Linux nmcli en DHCP)** :
-    - cause prouvée : le socket était lié à l'IP unicast de la carte — sur
-      Windows, un bind unicast ne reçoit pas les broadcasts limités
-      (0.0.0.0:68 > 255.255.255.255:67), donc aucun DISCOVER n'atteignait le
-      filtre IP_PKTINFO (« broadcast : 0 reçu, 0 rejeté ») ;
-    - le socket écoute désormais sur 0.0.0.0:67, bind **exclusif** (sans
-      SO_REUSEADDR) : si un autre serveur DHCP accapare le port 67 (service DHCP
-      Windows, partage de connexion/ICS), l'échec est explicite dans la barre de
-      statut au lieu d'une concurrence silencieuse ;
-    - pare-feu : à chaque activation, la règle inbound « UDP 67 » de
-      l'application est recréée (delete puis add, chemin d'exécutable courant —
-      déterminant pour l'usage portable — tous profils dont « Réseau public ») et
-      l'état est guidé dans la barre de statut si la création échoue ;
-    - bug intercepté à la relecture : le balayage du pool utilisait
-      `new IPAddress(uint)`, constructeur qui inverse les octets par rapport à
-      l'ordre réseau (0xC0A8A80A → 10.168.168.192) — corrigé par itération
-      sur la partie hôte en octets ;
-    - compteurs DHCP permanents dans la barre de statut : DISCOVER reçus,
-      OFFER émis, REQUEST reçus, ACK/NAK, datagrammes rejetés (autre carte,
-      doit bouger hors banc), baux attribués ;
-  - **correctif « boucle muette » (bis, banc nmcli + pktmon)** :
-    - preuves : pktmon voit les DISCOVER arriver à la carte, un listener
-      PowerShell bindé sur 0.0.0.0:67 les reçoit, l'app reste à 0 reçu —
-      l'écart portait sur la primitive de réception : le serveur utilisait
-      `ReceiveMessageFromAsync` (WSARecvMsg + IP_PKTINFO), resté muet face aux
-      broadcasts limités ;
-    - la boucle reçoit désormais par `ReceiveFromAsync` (recvfrom), la
-      primitive exacte du listener de preuve ;
-    - comptage brut « datagrammes reçus » incrémenté avant tout traitement ;
-    - blindage : aucune exception avalée — compteur « erreurs de réception »
-      + message systématique en barre de statut, le traitement d'un
-      datagramme défaillant ne tue jamais la boucle ;
-    - le ciblage de carte (IP_PKTINFO d'arrivée, muet sur le banc) est remplacé
-      par le scoping des réponses : l'OFFER en broadcast dirigé du /24 du pool
-      n'existe que sur la carte sélectionnée, une transaction venue d'une
-      autre carte ne peut pas aboutir ;
-    - audit : bind et réception partagent le même objet socket (instance
-      unique tracée dans le code) ;
-  - **correctif « DISCOVER non reconnus » (ter, banc nmcli : réceptions 16+,
-    DISCOVER 0, OFFER 0, zéro erreur)** :
-    - audit complet du chemin réception → parse → tri → OFFER : quatre sorties
-      muettes identifiées (parse rejeté, type non traité, MAC locale, relais) —
-      toutes désormais comptées et affichées en barre de statut ;
-    - compteur « DISCOVER reçus » déplacé AVANT tout filtre : il reflète la
-      réception (séquence d'acceptation : datagrammes → DISCOVER → OFFER →
-      REQUEST → ACK sans trou) ;
-    - parse BOOTP/DHCP durci : il ne lève jamais (aucune exception possible
-      pour un datagramme malformé — indices bornés par la vérification de
-      longueur), et tout rejet est classé par motif (trop court / pas BOOTP /
-      cookie absent / chaddr nulle) avec diagnostic hex en barre de statut :
-      en-tête + zone cookie/options à l'octet 236 ;
-    - nouvelles sorties comptées : OFFER non confirmées (expiration — signature
-      d'un client hors carte), RELEASE/DECLINE sans bail, type non traité
-      (avec le motif, option 53 introuvable ou type non géré) ;
-    - segment DHCP complet en barre de statut, jamais tronqué (deuxième ligne
-      dédiée, 13 compteurs) ;
-    - le pattern C# `is not ((byte)1 or 3 or 4 or 7)` a été testé
-      empiriquement : sain (DISCOVER passe, INFORM sort) ;
-    - filtre d'arrivée par IP locale : confirmé ABSENT du chemin DHCP (aucun
-      rejet « autre carte » possible au niveau applicatif) — le ciblage reste
-      le scoping des réponses + la signature « OFFER non confirmées » pour un
-      client venu d'une autre carte (jamais confirmé, jamais configuré, bail
-      libéré après 60 s, aucune interférence avec le DHCP du réseau d'origine).
-  - **validation de bout en bout (04/11 au soir, après le correctif « ter »)** : DORA
-    complet vu vert jusqu'au bout au tcpdump (DISCOVER → OFFER → REQUEST → ACK),
-    IP du pool attribuée, badge DHCP, pastille verte, page web ouverte ;
-  - **finitions 4.5/4.6 validées sur banc** : bail configurable, arrêt complet
-    partagé à la fermeture, barre compacte, bouton ⓘ d'aide sur le bail ;
-  - seul problème connu restant : l'icône runtime de la fenêtre (documentée
-    comme telle, sans correctif à ce stade).
-- **Étape 5 — réalisée, en test sur banc : packaging final (livraison 100 % hors-ligne)** :
-  - `packaging/DeviceFinder.iss` : installeur Inno Setup 6 en français uniquement,
-    icônes menu Démarrer + bureau, dossier Programmes par défaut (au choix),
-    désinstalleur propre, case « Installer Npcap » cochée par défaut (assistant
-    GUI lancé en fin d'installation, installeur Npcap embarqué dans le Setup.exe) ;
-    chemins relatifs au dossier `packaging/`, aucun chemin de machine de build ;
-  - `packaging/build-release.ps1` (à exécuter sur le PC Windows du banc) :
-    publication self-contained **sans PDB** (`-p:DebugType=none` — les `.pdb`
-    embarquent les chemins sources de la machine de build, ils sont écartés),
-    version lue dans l'assembly publié (source unique : le csproj), compilation
-    Inno Setup, puis zip portable — les deux livrables finissent dans `publish\` ;
-  - neutralité de l'identité : métadonnées d'assembly (éditeur, auteur,
-    copyright) → « Tiboria » ; audit final de neutralité (grep insensible à la
-    casse sur le nom de la machine de build, dans les sources, les scripts et
-    le dossier publié + recherche de chemins absolus dans les scripts) :
-    sans résultat ;
-  - composants embarqués vérifiés : runtime .NET 8 self-contained, installeur
-    Npcap en ressource (extractible dans l'app et en case lors de l'installation),
-    base OUI constructeurs, aucun téléchargement à l'installation ni à
-    l'exécution, pas de télémétrie ni de mise à jour en ligne ;
-  - tests d'acceptation : installation via le Setup → app fonctionnelle et
-    désinstallation propre ; zip portable sur clé USB → fonctionnel depuis la
-    clé ; ballet DHCP complet rejoué depuis la version installée ; aucune
-    connexion requise à aucun moment (validation sur banc : à faire).
+- **Detection by MAC address** — four mechanisms running continuously on the
+  selected Ethernet adapter: passive listening of SSDP / WS-Discovery /
+  mDNS / NBNS broadcasts, ARP frame capture via Npcap (the reference
+  mechanism for silent fixed-IP devices), periodic APIPA scan of
+  169.254.0.0/16 via SendARP, and an optional **built-in DHCP server**
+  (disabled by default; pool 192.168.99.10–192.168.99.20/24 by default,
+  configurable, lease duration configurable via option 51).
+- **Safety guards**: all network changes are limited to the selected adapter
+  — never other adapters, default routes or DNS. Alias IPs are identified,
+  listed in the config file, and all removed at application shutdown; a
+  startup banner detects leftovers from a crashed session; the DHCP server
+  shows a permanent warning banner and is stopped at shutdown; a "Restore
+  network configuration" button cleans everything in one click.
+- **Web access in one click**: double-click a device → the app checks
+  reachability (ICMP ping every 5 s per device IDs the state), adds an alias
+  IP in the device's /24 without asking (first free address from .100,
+  conflict-checked), then opens the page in the embedded WebView2 browser or
+  the external one (per-device protocol/port settings, persisted by MAC).
+  Only a subnet conflict with another active adapter (Wi-Fi, VPN) asks for
+  confirmation.
+- **Observability**: a dedicated status line exposes adapter, ARP capture
+  state, frame counters and broadcast activity; the DHCP line is collapsible
+  and shows all 13 transaction counters — no silent path between reception
+  and OFFER.
+
+The detailed test-bench documentation lives in `README-banc.md` (French).
+
+## Progress
+
+All the features above are implemented and bench-validated through the
+staged delivery (steps 1–4: detection + external browser, APIPA scan and
+cleanup, WebView2 + per-device settings, built-in DHCP server). Step 5
+packaging (offline installer + portable zip) is implemented, bench
+acceptance pending. Step 5.5 (internationalization fr-FR/en-US, hot
+language switch, bilingual installer) is implemented, bench acceptance
+pending. The full step-by-step history, with every root-cause analysis of
+the bench fixes, is in `README.fr.md`.
+
+Known remaining issue: the window icon at runtime (documented as such, no fix
+at this stage).
 
 ## Architecture
 
 ```
 DeviceFinder.sln
 ├── packaging/
-│   ├── DeviceFinder.iss        # script d'installeur Inno Setup (français, Npcap embarqué)
-│   └── build-release.ps1       # génération des deux livrables dans publish\
+│   ├── DeviceFinder.iss        # Inno Setup installer script (FR/EN, Npcap embedded)
+│   ├── build-release.ps1       # generates both deliverables into publish\
+│   └── check-strings.sh        # i18n audit: no French literals left in code
 └── src/DeviceFinder.App/
     ├── App.xaml(.cs), MainWindow.xaml(.cs), app.manifest, AssemblyInfo.cs
+    ├── LeaseHelpWindow.cs        # DHCP lease help window (ⓘ button)
+    ├── Localization/             # Strings.fr-FR.xaml / Strings.en-US.xaml
     ├── Models/
-    │   ├── Device.cs          # device identifié par MAC, INPC pour l'UI
-    │   ├── DeviceStore.cs     # registre thread-safe des devices détectés
-    │   └── ManualProbeItem.cs # ligne de résultat du mode IP manuelle
+    │   ├── Device.cs          # device identified by MAC, WPF INPC for the UI
+    │   ├── DeviceStore.cs     # thread-safe registry of detected devices
+    │   └── ManualProbeItem.cs # manual IP mode result row
     └── Services/
-        ├── AppSettings.cs          # paramètres + trace des IP alias (%APPDATA%/DeviceFinder)
-        ├── OuiLookup.cs            # base OUI IEEE embarquée (Resources/oui*.csv)
-        ├── SendArpResolver.cs      # SendARP (iphlpapi) en P/Invoke
-        ├── NetworkAdapterService.cs# énumération des cartes, conflits de sous-réseau
+        ├── Loc.cs                 # localization: hot-swapped dictionaries + Get/Fmt
+        ├── AppSettings.cs         # settings + alias IP trace (%APPDATA%/DeviceFinder)
+        ├── OuiLookup.cs           # embedded IEEE OUI database (Resources/oui*.csv)
+        ├── SendArpResolver.cs     # SendARP (iphlpapi) P/Invoke
+        ├── NetworkAdapterService.cs # adapter enumeration, subnet conflicts
         ├── BroadcastListenerService.cs # SSDP, WS-Discovery, mDNS, NBNS
-        ├── ArpCaptureService.cs    # capture ARP Npcap/SharpPcap (mode promiscuous)
-        ├── NpcapService.cs          # détection + installeur Npcap embarqué (extraction + installation)
-        ├── AliasIpService.cs        # IP alias via netsh (store=active) + garantie robuste/idempotente
-        ├── ApipaScanService.cs      # balayage ARP périodique du 169.254.0.0/16
-        ├── LocalHostFilter.cs       # exclusion de la machine locale (MAC/IP, toutes cartes)
-        ├── ManualProbeService.cs    # mode IP manuelle : parsing de plage + sonde ping/SendARP
-        ├── DhcpServerService.cs     # mini-serveur DHCP : OFFER/ACK/NAK, baux par MAC, pool configurable
-        ├── ReachabilityMonitor.cs   # ping ICMP toutes les 5 s par device
-        └── DeviceOpenerService.cs   # ouverture navigateur + logique d'alias
+        ├── ArpCaptureService.cs    # Npcap/SharpPcap ARP capture (promiscuous)
+        ├── NpcapService.cs        # Npcap detection + embedded installer
+        ├── AliasIpService.cs      # alias IPs via netsh (store=active), robust/idempotent
+        ├── ApipaScanService.cs     # periodic ARP scan of 169.254.0.0/16
+        ├── LocalHostFilter.cs      # local machine exclusion (MAC/IP, all adapters)
+        ├── ManualProbeService.cs   # manual IP mode: range parsing + ping/SendARP probe
+        ├── DhcpServerService.cs    # mini DHCP server: OFFER/ACK/NAK, leases by MAC
+        ├── ReachabilityMonitor.cs  # ICMP ping every 5 s per device
+        └── DeviceOpenerService.cs  # browser opening + alias logic
 ```
