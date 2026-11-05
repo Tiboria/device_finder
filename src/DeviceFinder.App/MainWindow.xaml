@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Device Finder — détection des équipements RJ45"
-        Icon="Resources/app.ico"
+        Icon="pack://application:,,,/Resources/app.ico"
         Height="760" Width="1280" MinHeight="560" MinWidth="960"
         WindowStartupLocation="CenterScreen"
         Loaded="Window_Loaded" Closing="Window_Closing">
@@ -317,9 +317,11 @@
                                     <ComboBoxItem Content="12 h" Tag="43200"/>
                                     <ComboBoxItem Content="24 h" Tag="86400"/>
                                 </ComboBox>
-                                <TextBlock Text="?" Foreground="#E67E22" FontWeight="Bold" VerticalAlignment="Center"
-                                           Margin="6,0,0,0"
-                                           ToolTip="Un bail survit à la fermeture du serveur : l'équipement garde son IP jusqu'à expiration. Court = banc propre ; long = démo conviviale."/>
+                                <Button x:Name="LeaseHelpButton" Content="ⓘ" Width="28" Height="28"
+                                        Margin="6,0,0,0" Padding="0" FontSize="14" FontWeight="Bold"
+                                        Foreground="#E67E22" BorderBrush="#E67E22" Background="Transparent"
+                                        Cursor="Hand" Click="LeaseHelpButton_Click"
+                                        ToolTip="Un bail survit à la fermeture du serveur — cliquez pour l'explication complète."/>
                             </WrapPanel>
                             <TextBlock Foreground="#888888" TextWrapping="Wrap"
                                        Text="Par défaut 192.168.99.10 – 192.168.99.20 /24 (sous-réseau volontairement peu utilisé). L'activation pose l'adresse du PC sur ce /24 puis ne répond qu'aux DHCPDISCOVER arrivant sur la carte sélectionnée ; l'équipement reçoit son IP et apparaît dans la liste des devices. Pensez à désactiver le serveur avant de reconnecter le PC à un réseau."/>

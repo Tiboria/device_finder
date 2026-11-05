@@ -572,6 +572,17 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// « ⓘ » : ouvre la fenêtre d'aide dédiée à la persistance du bail (concept
+    /// de sécurité — l'équipement garde son IP après coupure du serveur). Le clic
+    /// est le mécanisme principal ; le survol ne garde qu'un raccourci d'une ligne.
+    /// </summary>
+    private void LeaseHelpButton_Click(object sender, RoutedEventArgs e)
+    {
+        var help = new LeaseHelpWindow { Owner = this };
+        help.ShowDialog();
+    }
+
+    /// <summary>
     /// Applique la disposition de la ligne DHCP de la barre de statut : compacte
     /// (défaut) ou détaillée (compteurs). Le choix est persisté entre lancements.
     /// </summary>
