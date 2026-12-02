@@ -54,6 +54,7 @@ publié, puis produit dans `publish\` :
   sans installation ni prérequis (mode banc actuel ; l'installeur Npcap reste
   embarqué dans l'exe, extractible au premier besoin via le bouton dédié).
 
+## Si Windows bloque l'application
 
 `DeviceFinder.exe` et `DeviceFinder-Setup.exe` ne sont pas signés numériquement
 (un certificat de signature coûte cher et rien ici ne l'impose). Sans
