@@ -54,45 +54,6 @@ publié, puis produit dans `publish\` :
   sans installation ni prérequis (mode banc actuel ; l'installeur Npcap reste
   embarqué dans l'exe, extractible au premier besoin via le bouton dédié).
 
-## Version Linux (Avalonia)
-
-Voir **`README-linux.md`** pour le suivi et les évolutions de la version Linux.
-
-Une version Linux existe avec **parité fonctionnelle complète** : mêmes mécanismes
-de détection (broadcasts, capture ARP, scan APIPA, serveur DHCP intégré), mêmes
-garde-fous, i18n fr/en à chaud. L'UI est en **Avalonia** (cross-platform) ; le cœur
-métier est **partagé** avec la version Windows dans `src/DeviceFinder.Core` — les
-différences OS (`SendARP` vs socket AF_PACKET, `netsh` vs `ip addr`, Npcap vs
-libpcap, pare-feu…) sont isolées dans `src/DeviceFinder.Core/Platform/`.
-
-Le navigateur est **toujours externe** (`xdg-open` sous Linux) sur les deux OS :
-le WebView2 embarqué est supprimé (problèmes de droits selon les machines Windows).
-
-### Build et livrable (depuis Linux)
-
-```bash
-dotnet build DeviceFinder.sln
-bash packaging/build-release-linux.sh   # produit publish/DeviceFinder-portable-linux-x64.zip
-```
-
-Sur la machine cible : dézipper, puis lancer `./devicefinder.sh`.
-
-**Prérequis machine cible :**
-- **libpcap** pour la capture ARP (ex. `sudo apt install libpcap0.8`). L'application
-  le détecte au lancement : si absent, bandeau jaune + bouton d'installation en un
-  clic (gestionnaire de paquets détecté, `pkexec` si disponible) ; sinon la commande
-  à lancer manuellement est affichée. Sans libpcap, broadcasts + scan APIPA + mode IP
-  manuelle restent fonctionnels (dégradation propre).
-- **Privilèges réseau**, une fois le zip décompressé :
-  `sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip ./DeviceFinder`
-  (ou lancer en root : `sudo ./devicefinder.sh`). Sans ces droits, l'app démarre
-  avec un bandeau d'avertissement : capture ARP, alias IP et serveur DHCP sont
-  indisponibles.
-
-La configuration est persistée dans `~/.config/DeviceFinder/settings.json`
-(`XDG_CONFIG_HOME` respecté).
-
-## Si Windows bloque l'application
 
 `DeviceFinder.exe` et `DeviceFinder-Setup.exe` ne sont pas signés numériquement
 (un certificat de signature coûte cher et rien ici ne l'impose). Sans
@@ -371,9 +332,4 @@ DeviceFinder.sln
     │   ├── Platform/               # IPlatformOs + WindowsPlatformOs (iphlpapi/netsh/Npcap/registre)
     │   │                           #   + LinuxPlatformOs (AF_PACKET / ip addr / libpcap / XDG / pkexec)
     │   └── Resources/oui*.csv      # base OUI IEEE embarquée
-    ├── DeviceFinder.App/           # UI Windows (WPF, net8.0-windows) — navigateur externe uniquement
-    └── DeviceFinder.Avalonia/      # UI Linux / cross-platform (Avalonia 11, net8.0)
-        ├── MainWindow.axaml(.cs), App.axaml(.cs), LeaseHelpWindow.cs, Dialogs.cs
-        ├── AvaloniaLoc.cs          # pont i18n Avalonia ↔ Core (bascule à chaud)
-        └── Localization/           # Strings.fr-FR.axaml / Strings.en-US.axaml (compilés)
 ```
