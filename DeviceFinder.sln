@@ -7,6 +7,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{A7067FC8-027
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceFinder.App", "src\DeviceFinder.App\DeviceFinder.App.csproj", "{2C704336-B737-494F-B920-13AAE52F5C08}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceFinder.Core", "src\DeviceFinder.Core\DeviceFinder.Core.csproj", "{E14B29FB-29B9-44F0-A824-8240BCD1C6FD}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceFinder.Avalonia", "src\DeviceFinder.Avalonia\DeviceFinder.Avalonia.csproj", "{E645BAA8-54FB-471D-BD47-60440E649546}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -20,8 +24,18 @@ Global
 		{2C704336-B737-494F-B920-13AAE52F5C08}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{2C704336-B737-494F-B920-13AAE52F5C08}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{2C704336-B737-494F-B920-13AAE52F5C08}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E14B29FB-29B9-44F0-A824-8240BCD1C6FD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E14B29FB-29B9-44F0-A824-8240BCD1C6FD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E14B29FB-29B9-44F0-A824-8240BCD1C6FD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E14B29FB-29B9-44F0-A824-8240BCD1C6FD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E645BAA8-54FB-471D-BD47-60440E649546}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E645BAA8-54FB-471D-BD47-60440E649546}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E645BAA8-54FB-471D-BD47-60440E649546}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E645BAA8-54FB-471D-BD47-60440E649546}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{2C704336-B737-494F-B920-13AAE52F5C08} = {A7067FC8-027A-47E9-9475-477DD44CD22A}
+		{E14B29FB-29B9-44F0-A824-8240BCD1C6FD} = {A7067FC8-027A-47E9-9475-477DD44CD22A}
+		{E645BAA8-54FB-471D-BD47-60440E649546} = {A7067FC8-027A-47E9-9475-477DD44CD22A}
 	EndGlobalSection
 EndGlobal

@@ -5,9 +5,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
-using DeviceFinder.App.Models;
-using DeviceFinder.App.Services;
-using Microsoft.Web.WebView2.Core;
+using DeviceFinder.Core.Models;
+using DeviceFinder.Core.Platform;
+using DeviceFinder.Core.Services;
 
 namespace DeviceFinder.App;
 
@@ -36,9 +36,6 @@ public partial class MainWindow : Window
     private bool _openingDevice;
     private bool _probingManual;
     private bool _closing;
-    private bool _browserInitialized;
-    private bool _browserUnavailable;
-    private bool _suppressExternalCheckEvents;
 
     public MainWindow()
     {
@@ -149,7 +146,7 @@ public partial class MainWindow : Window
             : Loc.Fmt("Status.Adapter", _selectedAdapter.Name);
 
         string capture;
-        if (!NpcapService.IsInstalled())
+        if (!PacketCaptureService.IsInstalled())
         {
             capture = Loc.Get("Status.CaptureAbsent");
         }
@@ -300,10 +297,6 @@ public partial class MainWindow : Window
             RestartDetection();
         }
 
-        _suppressExternalCheckEvents = true;
-        UseExternalBrowserCheck.IsChecked = _settings.UseExternalBrowser;
-        _suppressExternalCheckEvents = false;
-
         LoadDhcpConfig();
     }
 
@@ -379,7 +372,7 @@ public partial class MainWindow : Window
         // Choix explicite : persisté puis appliqué à chaud (fenêtre, listes, statut).
         _settings.Language = code;
         _settings.Save();
-        Loc.SetLanguage(code);
+        WpfLoc.SetLanguage(code);
     }
 
     // ---------------------------------------------------------------- Cartes
@@ -446,7 +439,7 @@ public partial class MainWindow : Window
         _passiveListener.Start(_selectedAdapter);
         _apipaScan.Start(_selectedAdapter);
 
-        if (NpcapService.IsInstalled())
+        if (PacketCaptureService.IsInstalled())
         {
             if (_arpCapture.Start(_selectedAdapter))
             {
@@ -467,20 +460,23 @@ public partial class MainWindow : Window
 
     private void UpdateNpcapBanner()
     {
-        if (NpcapService.IsInstalled())
+        if (PacketCaptureService.IsInstalled())
         {
             NpcapStatusBorder.Visibility = Visibility.Collapsed;
             return;
         }
         NpcapStatusBorder.Visibility = Visibility.Visible;
-        InstallNpcapButton.IsEnabled = true;
-        InstallNpcapButton.Content = Loc.Fmt("Ui.InstallNpcapWithFile", "npcap-1.88.exe");
-        NpcapStatusText.Text = Loc.Get("Npcap.BannerHowTo");
+        var installer = PlatformOs.Current.FindCaptureInstaller();
+        InstallNpcapButton.IsEnabled = installer is not null;
+        InstallNpcapButton.Content = installer is not null
+            ? Loc.Fmt("Ui.InstallNpcapWithFile", Path.GetFileName(installer))
+            : Loc.Get("S.Ui.InstallNpcap");
+        NpcapStatusText.Text = Loc.Get(PacketCaptureService.InstallHintKey);
     }
 
     private async void InstallNpcapButton_Click(object sender, RoutedEventArgs e)
     {
-        var installer = await Task.Run(() => NpcapService.FindInstaller());
+        var installer = await Task.Run(() => PacketCaptureService.FindInstaller());
         if (installer is null)
         {
             var dialog = new Microsoft.Win32.OpenFileDialog
@@ -499,7 +495,7 @@ public partial class MainWindow : Window
         InstallNpcapButton.Content = Loc.Get("Npcap.Installing");
         StatusBar.Text = Loc.Fmt("Npcap.StatusInstalling", Path.GetFileName(installer));
 
-        var result = await Task.Run(() => NpcapService.Install(installer, silent: false));
+        var result = await Task.Run(() => PacketCaptureService.Install(installer, silent: false));
         UpdateNpcapBanner();
         if (result.Success)
         {
@@ -839,7 +835,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    return new DhcpServerService.FirewallRuleResult(false,
+                    return new FirewallRuleResult(false,
                         Loc.Fmt("Dhcp.FirewallCheckFailed", ex.Message));
                 }
             });
@@ -1160,14 +1156,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OpenExternalButton_Click(object sender, RoutedEventArgs e)
+    private void OpenExternalButton_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedDevice is not Device device || device.CurrentIp is null)
         {
             return;
         }
         var config = GetWebConfig(device);
-        await OpenUrlAsync(DeviceOpenerService.BuildUrl(device.CurrentIp, config.Protocol, config.Port));
+        OpenUrl(DeviceOpenerService.BuildUrl(device.CurrentIp, config.Protocol, config.Port));
         StatusBar.Text = Loc.Get("Status.PageOpenedExternal");
     }
 
@@ -1203,17 +1199,17 @@ public partial class MainWindow : Window
                 device,
                 config.Protocol,
                 config.Port,
-                message => MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
+                message => Task.FromResult(MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes),
                 message => Dispatcher.BeginInvoke(() => StatusBar.Text = message));
             switch (result.Outcome)
             {
                 case OpenOutcome.OpenedDirect:
-                    await OpenUrlAsync(result.Url!);
+                    OpenUrl(result.Url!);
                     StatusBar.Text = Loc.Fmt("Status.PageOpened", result.Url);
                     break;
                 case OpenOutcome.OpenedAfterAlias:
-                    await OpenUrlAsync(result.Url!);
+                    OpenUrl(result.Url!);
                     StatusBar.Text = result.Message ?? Loc.Fmt("Status.PageOpened", result.Url);
                     break;
                 case OpenOutcome.Cancelled:
@@ -1274,11 +1270,11 @@ public partial class MainWindow : Window
         {
             var adapter = _selectedAdapter;
             StatusBar.Text = Loc.Fmt("Manual.Ensuring", ips[0]);
-            var ensure = await Task.Run(() => _aliasService.EnsureAliasForSubnet(
+            var ensure = await _aliasService.EnsureAliasForSubnetAsync(
                 adapter, ips[0], null,
-                message => MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes,
-                message => Dispatcher.BeginInvoke(() => StatusBar.Text = message)));
+                message => Task.FromResult(MessageBox.Show(this, message, Loc.Get("Conflict.Title"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes),
+                message => Dispatcher.BeginInvoke(() => StatusBar.Text = message));
             if (ensure.Cancelled)
             {
                 StatusBar.Text = Loc.Get("Manual.CancelledByConflict");
@@ -1294,7 +1290,7 @@ public partial class MainWindow : Window
             var sourceIp = ensure.AliasIp is not null
                 ? System.Net.IPAddress.Parse(ensure.AliasIp)
                 : adapter.PrimaryIpv4;
-            var results = await ManualProbeService.ProbeAsync(ips, sourceIp);
+            var results = await ManualProbeService.ProbeAsync(ips, sourceIp, adapter);
             _manualItems.Clear();
             foreach (var r in results)
             {
@@ -1331,7 +1327,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ManualResultsView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private void ManualResultsView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject source || FindAncestor<ListViewItem>(source) is null)
         {
@@ -1341,174 +1337,20 @@ public partial class MainWindow : Window
         {
             return;
         }
-        await OpenUrlAsync($"http://{item.Ip}/");
+        OpenUrl($"http://{item.Ip}/");
         StatusBar.Text = Loc.Fmt("Status.PageOpened", $"http://{item.Ip}/");
     }
 
-    // ---------------------------------------------------------------- Navigateur intégré (WebView2)
+    // ---------------------------------------------------------------- Navigateur externe
 
-    /// <summary>
-    /// Vrai si le runtime WebView2 est présent sur la machine. S'il manque, les pages
-    /// basculent automatiquement vers le navigateur externe avec un message explicite —
-    /// aucun téléchargement n'est tenté (application 100 % hors-ligne).
-    /// </summary>
-    private static bool IsWebView2RuntimeAvailable()
+    /// <summary>Ouvre une URL dans le navigateur par défaut de l'OS (Process.Start sous Windows, xdg-open sous Linux).</summary>
+    private void OpenUrl(string url)
     {
-        try
+        if (!PlatformOs.Current.OpenUrl(url))
         {
-            var version = CoreWebView2Environment.GetAvailableBrowserVersionString();
-            return !string.IsNullOrEmpty(version);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private async Task<bool> EnsureBrowserAsync()
-    {
-        if (_browserInitialized)
-        {
-            return true;
-        }
-        if (_browserUnavailable || !IsWebView2RuntimeAvailable())
-        {
-            _browserUnavailable = true;
-            BrowserUnavailablePanel.Visibility = Visibility.Visible;
-            return false;
-        }
-        try
-        {
-            await Browser.EnsureCoreWebView2Async();
-            Browser.CoreWebView2.SourceChanged += (_, _) =>
-            {
-                AddressBox.Text = Browser.Source?.ToString() ?? "";
-                UpdateNavigationButtons();
-            };
-            Browser.CoreWebView2.NavigationCompleted += (_, _) => UpdateNavigationButtons();
-            _browserInitialized = true;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _browserUnavailable = true;
-            BrowserUnavailablePanel.Visibility = Visibility.Visible;
-            BrowserUnavailableText.Text = Loc.Fmt("Browser.RuntimeFailed", ex.Message);
-            return false;
-        }
-    }
-
-    private void UpdateNavigationButtons()
-    {
-        BrowserBackButton.IsEnabled = Browser.CoreWebView2?.CanGoBack ?? false;
-        BrowserForwardButton.IsEnabled = Browser.CoreWebView2?.CanGoForward ?? false;
-    }
-
-    /// <summary>
-    /// Ouvre une URL dans le navigateur intégré (onglet « Navigateur »), ou dans le
-    /// navigateur externe si demandé par le réglage ou si le runtime WebView2 manque.
-    /// </summary>
-    private async Task OpenUrlAsync(string url)
-    {
-        bool wantExternal = _settings.UseExternalBrowser || !await EnsureBrowserAsync();
-        if (!wantExternal)
-        {
-            MainTabs.SelectedIndex = 1;
-            Browser.CoreWebView2!.Navigate(url);
-            AddressBox.Text = url;
-            return;
-        }
-        if (!_settings.UseExternalBrowser)
-        {
-            // Runtime WebView2 absent : bascule explicite, jamais de téléchargement tenté.
-            StatusBar.Text = Loc.Get("Browser.MissingRuntimeStatus");
-        }
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, Loc.Fmt("Browser.OpenFailed", ex.Message), "Device Finder",
+            MessageBox.Show(this, Loc.Fmt("Browser.OpenFailed", url), "Device Finder",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
-    }
-
-    private async void AddressGoButton_Click(object sender, RoutedEventArgs e) => await NavigateAddressBoxAsync();
-
-    private async void AddressBox_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            await NavigateAddressBoxAsync();
-        }
-    }
-
-    private async Task NavigateAddressBoxAsync()
-    {
-        var text = (AddressBox.Text ?? "").Trim();
-        if (text.Length == 0)
-        {
-            return;
-        }
-        var url = text.Contains("://", StringComparison.Ordinal) ? text : $"http://{text}";
-        if (!await EnsureBrowserAsync())
-        {
-            StatusBar.Text = Loc.Get("Browser.MissingRuntimeInput");
-            return;
-        }
-        Browser.CoreWebView2!.Navigate(url);
-    }
-
-    private void BrowserBackButton_Click(object sender, RoutedEventArgs e) =>
-        Browser.CoreWebView2?.GoBack();
-
-    private void BrowserForwardButton_Click(object sender, RoutedEventArgs e) =>
-        Browser.CoreWebView2?.GoForward();
-
-    private void BrowserReloadButton_Click(object sender, RoutedEventArgs e) =>
-        Browser.CoreWebView2?.Reload();
-
-    private void OpenInExternalButton_Click(object sender, RoutedEventArgs e)
-    {
-        var url = Browser.Source?.ToString();
-        if (string.IsNullOrEmpty(url))
-        {
-            url = (AddressBox.Text ?? "").Trim();
-            if (url.Length == 0)
-            {
-                return;
-            }
-            url = url.Contains("://", StringComparison.Ordinal) ? url : $"http://{url}";
-        }
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, Loc.Fmt("Browser.OpenFailed", ex.Message), "Device Finder",
-                MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
-
-    private void UseExternalBrowserCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_suppressExternalCheckEvents)
-        {
-            return;
-        }
-        _settings.UseExternalBrowser = UseExternalBrowserCheck.IsChecked == true;
-        _settings.Save();
     }
 
     // ---------------------------------------------------------------- Utilitaires

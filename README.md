@@ -63,6 +63,41 @@ published assembly, then produces in `publish\`:
   no prerequisites (current bench mode; the Npcap installer stays embedded in
   the exe, extractable on first need via the dedicated button).
 
+## Linux version (Avalonia)
+
+A Linux version exists with **full functional parity**: same detection mechanisms
+(broadcasts, ARP capture, APIPA scan, built-in DHCP server), same safety guards,
+hot-swappable fr/en i18n. The UI is **Avalonia** (cross-platform); the business core
+is **shared** with the Windows version in `src/DeviceFinder.Core` — OS differences
+(`SendARP` vs raw AF_PACKET socket, `netsh` vs `ip addr`, Npcap vs libpcap,
+firewall…) are isolated in `src/DeviceFinder.Core/Platform/`.
+
+The browser is **always external** (`xdg-open` on Linux) on both OSes: the embedded
+WebView2 is dropped (permission issues on some Windows machines).
+
+### Build and deliverable (from Linux)
+
+```bash
+dotnet build DeviceFinder.sln
+bash packaging/build-release-linux.sh   # produces publish/DeviceFinder-portable-linux-x64.zip
+```
+
+On the target machine: unzip, then run `./devicefinder.sh`.
+
+**Target machine prerequisites:**
+- **libpcap** for ARP capture (e.g. `sudo apt install libpcap0.8`). The app detects
+  it at startup: if missing, a yellow banner + one-click install button (package
+  manager auto-detected, `pkexec` if available); otherwise the command to run
+  manually is shown. Without libpcap, broadcasts + APIPA scan + manual IP mode
+  still work (graceful degradation).
+- **Network privileges**, once the zip is extracted:
+  `sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip ./DeviceFinder`
+  (or run as root: `sudo ./devicefinder.sh`). Without them the app starts with a
+  warning banner: ARP capture, alias IPs and the DHCP server are unavailable.
+
+Settings are persisted in `~/.config/DeviceFinder/settings.json`
+(`XDG_CONFIG_HOME` respected).
+
 ## If Windows blocks the application
 
 `DeviceFinder.exe` and `DeviceFinder-Setup.exe` are not digitally signed (a
@@ -147,31 +182,21 @@ at this stage).
 ```
 DeviceFinder.sln
 ├── packaging/
-│   ├── DeviceFinder.iss        # Inno Setup installer script (FR/EN, Npcap embedded)
-│   ├── build-release.ps1       # generates both deliverables into publish\
-│   └── check-strings.sh        # i18n audit: no French literals left in code
-└── src/DeviceFinder.App/
-    ├── App.xaml(.cs), MainWindow.xaml(.cs), app.manifest, AssemblyInfo.cs
-    ├── LeaseHelpWindow.cs        # DHCP lease help window (ⓘ button)
-    ├── Localization/             # Strings.fr-FR.xaml / Strings.en-US.xaml
-    ├── Models/
-    │   ├── Device.cs          # device identified by MAC, WPF INPC for the UI
-    │   ├── DeviceStore.cs     # thread-safe registry of detected devices
-    │   └── ManualProbeItem.cs # manual IP mode result row
-    └── Services/
-        ├── Loc.cs                 # localization: hot-swapped dictionaries + Get/Fmt
-        ├── AppSettings.cs         # settings + alias IP trace (%APPDATA%/DeviceFinder)
-        ├── OuiLookup.cs           # embedded IEEE OUI database (Resources/oui*.csv)
-        ├── SendArpResolver.cs     # SendARP (iphlpapi) P/Invoke
-        ├── NetworkAdapterService.cs # adapter enumeration, subnet conflicts
-        ├── BroadcastListenerService.cs # SSDP, WS-Discovery, mDNS, NBNS
-        ├── ArpCaptureService.cs    # Npcap/SharpPcap ARP capture (promiscuous)
-        ├── NpcapService.cs        # Npcap detection + embedded installer
-        ├── AliasIpService.cs      # alias IPs via netsh (store=active), robust/idempotent
-        ├── ApipaScanService.cs     # periodic ARP scan of 169.254.0.0/16
-        ├── LocalHostFilter.cs      # local machine exclusion (MAC/IP, all adapters)
-        ├── ManualProbeService.cs   # manual IP mode: range parsing + ping/SendARP probe
-        ├── DhcpServerService.cs    # mini DHCP server: OFFER/ACK/NAK, leases by MAC
-        ├── ReachabilityMonitor.cs  # ICMP ping every 5 s per device
-        └── DeviceOpenerService.cs  # browser opening + alias logic
+│   ├── DeviceFinder.iss            # Inno Setup installer script, Windows (FR/EN, Npcap embedded)
+│   ├── build-release.ps1           # generates both Windows deliverables into publish\
+│   ├── build-release-linux.sh      # portable Linux zip into publish/
+│   ├── linux/                      # devicefinder.sh launcher + DeviceFinder.desktop
+│   └── check-strings.sh            # i18n audit: no French literals outside dictionaries
+└── src/
+    ├── DeviceFinder.Core/          # cross-platform business core (net8.0)
+    │   ├── Models/                 # Device, DeviceStore, ManualProbeItem
+    │   ├── Services/               # detection (broadcasts/ARP/APIPA/DHCP), aliases, OUI, Loc, AppSettings…
+    │   ├── Platform/               # IPlatformOs + WindowsPlatformOs (iphlpapi/netsh/Npcap/registry)
+    │   │                           #   + LinuxPlatformOs (AF_PACKET / ip addr / libpcap / XDG / pkexec)
+    │   └── Resources/oui*.csv      # embedded IEEE OUI database
+    ├── DeviceFinder.App/           # Windows UI (WPF, net8.0-windows) — external browser only
+    └── DeviceFinder.Avalonia/      # Linux / cross-platform UI (Avalonia 11, net8.0)
+        ├── MainWindow.axaml(.cs), App.axaml(.cs), LeaseHelpWindow.cs, Dialogs.cs
+        ├── AvaloniaLoc.cs          # i18n bridge Avalonia ↔ Core (hot swap)
+        └── Localization/           # Strings.fr-FR.axaml / Strings.en-US.axaml (compiled)
 ```

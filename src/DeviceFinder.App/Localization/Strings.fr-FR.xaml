@@ -17,7 +17,6 @@
 
     <!-- ==== Onglets / colonnes ==== -->
     <sys:String x:Key="S.Ui.TabDetection">Détection</sys:String>
-    <sys:String x:Key="S.Ui.TabBrowser">Navigateur</sys:String>
     <sys:String x:Key="S.Ui.ColMac">Adresse MAC</sys:String>
     <sys:String x:Key="S.Ui.ColVendor">Constructeur</sys:String>
     <sys:String x:Key="S.Ui.ColIpDetected">IP détectée</sys:String>
@@ -67,10 +66,6 @@
     <sys:String x:Key="S.Ui.DhcpCountersToolTip">Afficher / masquer les compteurs détaillés du serveur DHCP</sys:String>
 
     <!-- ==== Navigateur ==== -->
-    <sys:String x:Key="S.Ui.Reload">Actualiser</sys:String>
-    <sys:String x:Key="S.Ui.Go">Aller</sys:String>
-    <sys:String x:Key="S.Ui.AlwaysExternal">Toujours utiliser le navigateur externe</sys:String>
-    <sys:String x:Key="S.Browser.Unavailable">Le runtime WebView2 n'est pas présent sur cette machine : les pages s'ouvrent dans le navigateur externe. Aucun téléchargement n'est tenté (application hors-ligne).</sys:String>
 
     <!-- ==== Barre de statut (textes initiaux) ==== -->
     <sys:String x:Key="S.Status.DhcpInactive">DHCP : inactif.</sys:String>
@@ -105,11 +100,9 @@
     <sys:String x:Key="Alias.Reused">Alias existant réutilisé : {0} sur « {1} ».</sys:String>
     <sys:String x:Key="Alias.NoFreeAddress">Aucune adresse libre trouvée dans le /24 de {0} (plage .100–.199).</sys:String>
     <sys:String x:Key="Alias.Adding">Ajout de l'adresse temporaire {0} sur « {1} »…</sys:String>
-    <sys:String x:Key="Alias.RejectedByWindows">{0} refusé (adresse déjà utilisée ou conflit détecté par Windows) — essai avec une autre adresse ({1}/{2})…</sys:String>
     <sys:String x:Key="Alias.EnsureFailed">Échec de l'ajout d'IP alias après plusieurs essais (voir messages d'état).</sys:String>
-    <sys:String x:Key="Alias.NetshFailed">netsh a échoué (code {0}) : {1}</sys:String>
-    <sys:String x:Key="Alias.DuplicateDetected">Windows a signalé {0} en doublon (DAD) — alias retiré, essai suivant.</sys:String>
-    <sys:String x:Key="Alias.NotActivated">{0} n'a pas pu être activée par Windows (conflit détecté ?) — alias retiré, essai suivant.</sys:String>
+    <sys:String x:Key="Alias.DuplicateDetected">L'OS a signalé {0} en doublon (DAD) — alias retiré, essai suivant.</sys:String>
+    <sys:String x:Key="Alias.NotActivated">{0} n'a pas pu être activée (conflit détecté ?) — alias retiré, essai suivant.</sys:String>
     <sys:String x:Key="Alias.RemoveFailed">Suppression de l'alias {0} : {1}</sys:String>
     <sys:String x:Key="Alias.DeleteFailed">Échec de la suppression de l'alias {0} : {1}</sys:String>
 
@@ -191,9 +184,6 @@
     <sys:String x:Key="Manual.Error">Erreur pendant la sonde : {0}</sys:String>
 
     <!-- ==== Navigateur (code) ==== -->
-    <sys:String x:Key="Browser.RuntimeFailed">Le navigateur intégré (WebView2) n'a pas pu démarrer : {0} Les pages s'ouvrent dans le navigateur externe.</sys:String>
-    <sys:String x:Key="Browser.MissingRuntimeStatus">Runtime WebView2 absent — ouverture dans le navigateur externe.</sys:String>
-    <sys:String x:Key="Browser.MissingRuntimeInput">Runtime WebView2 absent — entrez l'URL depuis le navigateur externe.</sys:String>
     <sys:String x:Key="Browser.OpenFailed">Impossible d'ouvrir le navigateur : {0}</sys:String>
 
     <!-- ==== Serveur DHCP (code) ==== -->
@@ -288,4 +278,22 @@
     <sys:String x:Key="Status.DetectionActive">Détection active sur « {0} » : broadcasts + capture ARP + scan APIPA.</sys:String>
     <sys:String x:Key="Status.DetectionPartial">Écoute des broadcasts + scan APIPA actifs ; capture ARP en échec : {0}</sys:String>
     <sys:String x:Key="Status.DetectionNoNpcap">Broadcasts + scan APIPA actifs sur « {0} » ; capture ARP indisponible (Npcap absent) — le mode IP manuelle reste pleinement utilisable.</sys:String>
+    <!-- ==== Cross-platform (Linux) ==== -->
+    <sys:String x:Key="Alias.AddFailed">{0} n'a pas pu être ajoutée sur « {1} ».</sys:String>
+    <sys:String x:Key="Alias.RejectedByOs">{0} refusée (adresse déjà utilisée ou conflit détecté par l'OS) — essai avec une autre adresse ({1}/{2})…</sys:String>
+    <sys:String x:Key="Privileges.NeededWindows">L'application doit être lancée en administrateur : elle modifie la configuration réseau.</sys:String>
+    <sys:String x:Key="Privileges.NeededLinux">Privilèges insuffisants : lancez en root (sudo) ou accordez les capabilities au binaire : setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip ./DeviceFinder</sys:String>
+    <sys:String x:Key="Pcap.InstallHint.Linux">Capture ARP indisponible — libpcap n'est pas installé. Installez-le avec votre gestionnaire de paquets (ex. sudo apt install libpcap0.8). En attendant, broadcasts, scan APIPA et mode IP manuelle fonctionnent.</sys:String>
+    <sys:String x:Key="Status.CaptureAbsentLinux">capture ARP : libpcap ABSENT (voir le bandeau jaune)</sys:String>
+    <sys:String x:Key="Status.DetectionNoPcap">Broadcasts + scan APIPA actifs sur « {0} » ; capture ARP indisponible (pilote absent) — le mode IP manuelle reste pleinement utilisable.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxOk">Pare-feu : aucun pare-feu actif détecté (ufw/nftables/firewalld) — UDP 67 entrant non filtré.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnUfw">ATTENTION PARE-FEU : ufw est actif — autorisez l'UDP 67 entrant (ex. sudo ufw allow in 67/udp) sinon les DHCPDISCOVER seront filtrés.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnNft">ATTENTION PARE-FEU : nftables a un ruleset actif — vérifiez qu'il autorise l'UDP 67 entrant, sinon les DHCPDISCOVER seront filtrés.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnFirewalld">ATTENTION PARE-FEU : firewalld est actif — autorisez l'UDP 67 entrant (ex. sudo firewall-cmd --add-port=67/udp) sinon les DHCPDISCOVER seront filtrés.</sys:String>
+    <sys:String x:Key="S.Ui.InstallPcap">Installer le pilote de capture…</sys:String>
+    <sys:String x:Key="Pcap.NoInstaller">Aucun installeur de pilote de capture trouvé.</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.NoPackageManager">Gestionnaire de paquets non détecté — installez libpcap (paquet libpcap0.8 / libpcap).</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.NeedRoot">pkexec introuvable — installez libpcap manuellement : {0}</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.Done">libpcap installé.</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.Failed">Échec de l&#39;installation de libpcap : {0}</sys:String>
 </ResourceDictionary>

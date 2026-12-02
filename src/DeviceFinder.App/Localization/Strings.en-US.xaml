@@ -17,7 +17,6 @@
 
     <!-- ==== Tabs / columns ==== -->
     <sys:String x:Key="S.Ui.TabDetection">Detection</sys:String>
-    <sys:String x:Key="S.Ui.TabBrowser">Browser</sys:String>
     <sys:String x:Key="S.Ui.ColMac">MAC address</sys:String>
     <sys:String x:Key="S.Ui.ColVendor">Vendor</sys:String>
     <sys:String x:Key="S.Ui.ColIpDetected">Detected IP</sys:String>
@@ -67,10 +66,6 @@
     <sys:String x:Key="S.Ui.DhcpCountersToolTip">Show / hide DHCP server detailed counters</sys:String>
 
     <!-- ==== Browser ==== -->
-    <sys:String x:Key="S.Ui.Reload">Reload</sys:String>
-    <sys:String x:Key="S.Ui.Go">Go</sys:String>
-    <sys:String x:Key="S.Ui.AlwaysExternal">Always use the external browser</sys:String>
-    <sys:String x:Key="S.Browser.Unavailable">The WebView2 runtime is not present on this machine: pages open in the external browser. No download is attempted (offline application).</sys:String>
 
     <!-- ==== Status bar (initial texts) ==== -->
     <sys:String x:Key="S.Status.DhcpInactive">DHCP: inactive.</sys:String>
@@ -105,11 +100,9 @@
     <sys:String x:Key="Alias.Reused">Existing alias reused: {0} on “{1}”.</sys:String>
     <sys:String x:Key="Alias.NoFreeAddress">No free address found in the /24 of {0} (range .100–.199).</sys:String>
     <sys:String x:Key="Alias.Adding">Adding temporary address {0} on “{1}”…</sys:String>
-    <sys:String x:Key="Alias.RejectedByWindows">{0} rejected (address already used or conflict detected by Windows) — trying another address ({1}/{2})…</sys:String>
     <sys:String x:Key="Alias.EnsureFailed">Failed to add an alias IP after several attempts (see status messages).</sys:String>
-    <sys:String x:Key="Alias.NetshFailed">netsh failed (code {0}): {1}</sys:String>
-    <sys:String x:Key="Alias.DuplicateDetected">Windows flagged {0} as duplicate (DAD) — alias removed, trying next.</sys:String>
-    <sys:String x:Key="Alias.NotActivated">{0} could not be activated by Windows (conflict detected?) — alias removed, trying next.</sys:String>
+    <sys:String x:Key="Alias.DuplicateDetected">The OS flagged {0} as duplicate (DAD) — alias removed, trying next.</sys:String>
+    <sys:String x:Key="Alias.NotActivated">{0} could not be activated (conflict detected?) — alias removed, trying next.</sys:String>
     <sys:String x:Key="Alias.RemoveFailed">Removing alias {0}: {1}</sys:String>
     <sys:String x:Key="Alias.DeleteFailed">Failed to remove alias {0}: {1}</sys:String>
 
@@ -191,9 +184,6 @@
     <sys:String x:Key="Manual.Error">Error while probing: {0}</sys:String>
 
     <!-- ==== Browser (code) ==== -->
-    <sys:String x:Key="Browser.RuntimeFailed">The embedded browser (WebView2) could not start: {0} Pages open in the external browser.</sys:String>
-    <sys:String x:Key="Browser.MissingRuntimeStatus">WebView2 runtime missing — opening in the external browser.</sys:String>
-    <sys:String x:Key="Browser.MissingRuntimeInput">WebView2 runtime missing — enter the URL from the external browser.</sys:String>
     <sys:String x:Key="Browser.OpenFailed">Could not open the browser: {0}</sys:String>
 
     <!-- ==== DHCP server (code) ==== -->
@@ -288,4 +278,22 @@
     <sys:String x:Key="Status.DetectionActive">Detection active on “{0}”: broadcasts + ARP capture + APIPA scan.</sys:String>
     <sys:String x:Key="Status.DetectionPartial">Broadcast listening + APIPA scan active; ARP capture failed: {0}</sys:String>
     <sys:String x:Key="Status.DetectionNoNpcap">Broadcasts + APIPA scan active on “{0}”; ARP capture unavailable (Npcap missing) — manual IP mode remains fully usable.</sys:String>
+    <!-- ==== Cross-platform (Linux) ==== -->
+    <sys:String x:Key="Alias.AddFailed">Could not add {0} on “{1}”.</sys:String>
+    <sys:String x:Key="Alias.RejectedByOs">{0} rejected (address already in use or conflict detected by the OS) — trying another address ({1}/{2})…</sys:String>
+    <sys:String x:Key="Privileges.NeededWindows">The application must run as administrator: it changes the network configuration.</sys:String>
+    <sys:String x:Key="Privileges.NeededLinux">Insufficient privileges: run as root (sudo) or grant the binary the required capabilities: setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip ./DeviceFinder</sys:String>
+    <sys:String x:Key="Pcap.InstallHint.Linux">ARP capture unavailable — libpcap is not installed. Install it with your package manager (e.g. sudo apt install libpcap0.8). Meanwhile, broadcasts, APIPA scan and manual IP mode keep working.</sys:String>
+    <sys:String x:Key="Status.CaptureAbsentLinux">ARP capture: libpcap MISSING (see the yellow banner)</sys:String>
+    <sys:String x:Key="Status.DetectionNoPcap">Broadcasts + APIPA scan active on “{0}”; ARP capture unavailable (driver missing) — manual IP mode remains fully usable.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxOk">Firewall: no active firewall detected (ufw/nftables/firewalld) — inbound UDP 67 not filtered.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnUfw">FIREWALL WARNING: ufw is active — allow inbound UDP 67 (e.g. sudo ufw allow in 67/udp) or DHCPDISCOVER will be filtered.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnNft">FIREWALL WARNING: nftables has an active ruleset — check that it allows inbound UDP 67, or DHCPDISCOVER will be filtered.</sys:String>
+    <sys:String x:Key="Dhcp.FirewallLinuxWarnFirewalld">FIREWALL WARNING: firewalld is active — allow inbound UDP 67 (e.g. sudo firewall-cmd --add-port=67/udp) or DHCPDISCOVER will be filtered.</sys:String>
+    <sys:String x:Key="S.Ui.InstallPcap">Install capture driver…</sys:String>
+    <sys:String x:Key="Pcap.NoInstaller">No capture driver installer found.</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.NoPackageManager">No package manager detected — install libpcap (package libpcap0.8 / libpcap).</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.NeedRoot">pkexec not found — install libpcap manually: {0}</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.Done">libpcap installed.</sys:String>
+    <sys:String x:Key="Pcap.AutoInstall.Failed">libpcap installation failed: {0}</sys:String>
 </ResourceDictionary>

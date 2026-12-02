@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Device Finder
+Comment=Détection des équipements branchés sur la carte Ethernet du PC
+Comment[fr]=Détection des équipements branchés sur la carte Ethernet du PC
+Exec=devicefinder.sh
+Icon=icone.png
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
