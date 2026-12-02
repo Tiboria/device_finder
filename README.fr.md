@@ -23,36 +23,27 @@ dotnet build DeviceFinder.sln
 # Livrable de test : publication self-contained, aucun .NET à préinstaller sur la cible
 # (-p:DebugType=none : aucun .pdb émis, donc aucun chemin de la machine de build
 #  dans le livrable)
-dotnet publish src/DeviceFinder.App/DeviceFinder.App.csproj -c Release -r win-x64 \
-    --self-contained true -p:DebugType=none -o publish/DeviceFinder-win-x64
+dotnet publish src/DeviceFinder.Avalonia/DeviceFinder.Avalonia.csproj -c Release -r linux-x64 \
+    --self-contained true -p:DebugType=none -o publish/DeviceFinder-linux-x64
 ```
 
-La sortie à copier sur le PC Windows est `publish/DeviceFinder-win-x64/`
-(`DeviceFinder.exe` + le runtime .NET 8 embarqué). L'application exige l'élévation
-UAC (manifest `requireAdministrator`) car elle modifie la configuration réseau.
+La sortie à copier sur le PC Linux est `publish/DeviceFinder-linux-x64/`
+(`DeviceFinder` + le runtime .NET 8 embarqué). L'application exige des privilèges
+réseau (root, ou `setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip` sur le
+binaire) car elle modifie la configuration réseau.
 
-### Génération des deux livrables de release (sur le PC Windows du banc)
+### Génération du livrable de release (zip portable)
 
-```powershell
-# Prérequis : SDK .NET 8 et Inno Setup 6 — aucune connexion internet requise
-powershell -ExecutionPolicy Bypass -File packaging\build-release.ps1
+```bash
+# Prérequis : SDK .NET 8 et zip — aucune connexion internet requise
+bash packaging/build-release-linux.sh
 ```
 
-Le script publie en self-contained sans PDB, lit la version dans l'assembly
-publié, puis produit dans `publish\` :
+Le script publie en self-contained sans PDB, puis produit dans `publish/` :
 
-- **`DeviceFinder-Setup.exe`** — installeur Inno Setup tout-en-un : installe
-  l'application dans Programmes (ou le dossier de ton choix), crée les raccourcis
-  menu Démarrer et bureau, propose **une case « Installer Npcap » cochée par
-  défaut** (assistant Npcap lancé à la fin de l'installation), et un
-  désinstalleur propre. Rien à télécharger : le runtime .NET 8 et l'installeur
-  Npcap sont embarqués dans le Setup. Npcap n'est **pas** retiré à la
-  désinstallation de l'app (il a son propre désinstalleur, et peut servir à
-  d'autres outils).
-- **`DeviceFinder-portable-win-x64.zip`** — version portable : un dossier à
-  décompresser sur une clé USB et à lancer directement (`DeviceFinder.exe`),
-  sans installation ni prérequis (mode banc actuel ; l'installeur Npcap reste
-  embarqué dans l'exe, extractible au premier besoin via le bouton dédié).
+- **`DeviceFinder-portable-linux-x64.zip`** — version portable : un dossier à
+  décompresser sur une clé USB et à lancer directement (`./devicefinder.sh`),
+  sans installation ni prérequis.
 
 ## Version Linux (Avalonia)
 
@@ -359,8 +350,6 @@ jamais un prérequis.
 ```
 DeviceFinder.sln
 ├── packaging/
-│   ├── DeviceFinder.iss            # installeur Inno Setup Windows (FR/EN, Npcap embarqué)
-│   ├── build-release.ps1           # livrables Windows dans publish\
 │   ├── build-release-linux.sh      # zip portable Linux dans publish/
 │   ├── linux/                      # lanceur devicefinder.sh + DeviceFinder.desktop
 │   └── check-strings.sh            # audit i18n (aucune chaîne FR hors dictionnaires)
@@ -371,7 +360,6 @@ DeviceFinder.sln
     │   ├── Platform/               # IPlatformOs + WindowsPlatformOs (iphlpapi/netsh/Npcap/registre)
     │   │                           #   + LinuxPlatformOs (AF_PACKET / ip addr / libpcap / XDG / pkexec)
     │   └── Resources/oui*.csv      # base OUI IEEE embarquée
-    ├── DeviceFinder.App/           # UI Windows (WPF, net8.0-windows) — navigateur externe uniquement
     └── DeviceFinder.Avalonia/      # UI Linux / cross-platform (Avalonia 11, net8.0)
         ├── MainWindow.axaml(.cs), App.axaml(.cs), LeaseHelpWindow.cs, Dialogs.cs
         ├── AvaloniaLoc.cs          # pont i18n Avalonia ↔ Core (bascule à chaud)
