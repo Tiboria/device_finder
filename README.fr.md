@@ -56,6 +56,8 @@ publié, puis produit dans `publish\` :
 
 ## Version Linux (Avalonia)
 
+Voir **`README-linux.md`** pour le suivi et les évolutions de la version Linux.
+
 Une version Linux existe avec **parité fonctionnelle complète** : mêmes mécanismes
 de détection (broadcasts, capture ARP, scan APIPA, serveur DHCP intégré), mêmes
 garde-fous, i18n fr/en à chaud. L'UI est en **Avalonia** (cross-platform) ; le cœur

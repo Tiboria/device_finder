@@ -65,6 +65,8 @@ published assembly, then produces in `publish\`:
 
 ## Linux version (Avalonia)
 
+See **`README-linux.md`** for the Linux version tracking/evolution notes (French).
+
 A Linux version exists with **full functional parity**: same detection mechanisms
 (broadcasts, ARP capture, APIPA scan, built-in DHCP server), same safety guards,
 hot-swappable fr/en i18n. The UI is **Avalonia** (cross-platform); the business core
