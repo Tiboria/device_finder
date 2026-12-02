@@ -1,5 +1,5 @@
 using System.Windows;
-using DeviceFinder.App.Services;
+using DeviceFinder.Core.Services;
 
 namespace DeviceFinder.App;
 
@@ -9,7 +9,7 @@ public partial class App : Application
     {
         // La langue doit être résolue AVANT la création de la fenêtre principale :
         // choix persisté s'il existe, sinon langue de l'interface de l'OS.
-        Loc.SetLanguage(Loc.Resolve(AppSettings.LoadOrDefault().Language));
+        WpfLoc.SetLanguage(Loc.Resolve(AppSettings.LoadOrDefault().Language));
         base.OnStartup(e);
     }
 }

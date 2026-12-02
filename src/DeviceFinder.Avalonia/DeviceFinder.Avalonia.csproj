@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- UI cross-platform (Linux, et Windows si besoin) : Avalonia, même XAML/même logique que la version WPF. -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>DeviceFinder.Avalonia</RootNamespace>
+    <AssemblyName>DeviceFinder</AssemblyName>
+    <Version>1.0.0</Version>
+    <Product>Device Finder</Product>
+    <Description>Détection des équipements branchés sur la carte Ethernet du PC</Description>
+    <Authors>Tiboria</Authors>
+    <Company>Tiboria</Company>
+    <Copyright>Tiboria</Copyright>
+    <NeutralLanguage>fr</NeutralLanguage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.13" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.13" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.13" />
+    <PackageReference Include="Avalonia.Controls.DataGrid" Version="11.3.13" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Cœur métier partagé avec la version Windows (DeviceFinder.App WPF). -->
+    <ProjectReference Include="..\DeviceFinder.Core\DeviceFinder.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Resources\**" />
+    <!-- Les dictionnaires Localization/*.axaml sont compilés (AvaloniaXaml, x:Class) via le glob par défaut. -->
+  </ItemGroup>
+
+</Project>

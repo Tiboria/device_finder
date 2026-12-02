@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using DeviceFinder.App.Services;
+using DeviceFinder.Core.Services;
 
 namespace DeviceFinder.App;
 
